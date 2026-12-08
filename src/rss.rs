@@ -169,18 +169,76 @@ fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<Stri
     for a in e.attributes().with_checks(false) {
         let a = a.map_err(|err| format!("bad attribute: {err}"))?;
         if a.key.local_name().as_ref().eq_ignore_ascii_case(name) {
-            // Tolerate unknown/HTML entities (e.g. &nbsp;) in attribute values:
-            // real feeds emit them even though they are not valid XML. Prefer
-            // the fully-normalized value; on any entity error, fall back to the
-            // raw value (entities left literal) rather than failing the feed.
-            let value = a
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map(|v| v.into_owned())
-                .unwrap_or_else(|_| a.value.clone().into_owned());
-            return Ok(Some(value));
+            // Decode the entities we understand and leave unknown/HTML entities
+            // (e.g. &nbsp;) literal, rather than failing the whole feed. This
+            // keeps query-string URLs with a stray bad entity working: the valid
+            // `&amp;` still becomes `&`, only `&nbsp;` stays escaped.
+            return Ok(Some(unescape_tolerant(&a.value)));
         }
     }
     Ok(None)
+}
+
+/// Decode XML character references and the five predefined entities, emitting
+/// anything unrecognized (unknown named entities, out-of-range numeric refs,
+/// malformed references) literally instead of failing. This is deliberately
+/// lenient because real feeds routinely contain HTML entities that are not
+/// valid XML.
+fn unescape_tolerant(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'&' {
+            // Copy this UTF-8 codepoint whole (never split multibyte chars).
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        // Find the terminating ';' within a short window.
+        let start = i + 1;
+        let semi = raw[start..]
+            .char_indices()
+            .take_while(|(_, c)| c.is_ascii_alphanumeric() || *c == '#')
+            .last()
+            .map(|(off, c)| start + off + c.len_utf8())
+            .filter(|&end| end < bytes.len() && bytes[end] == b';');
+        let Some(semi) = semi else {
+            // Not a well-formed reference: emit the '&' literally.
+            out.push('&');
+            i += 1;
+            continue;
+        };
+        let name = &raw[start..semi];
+        let decoded = decode_reference(name);
+        match decoded {
+            Some(s) => out.push_str(&s),
+            None => {
+                // Unknown: keep the raw `&name;` text.
+                out.push('&');
+                out.push_str(name);
+                out.push(';');
+            }
+        }
+        i = semi + 1;
+    }
+    out
+}
+
+/// Resolve a single entity name (the text between `&` and `;`). Returns the
+/// replacement string, or `None` if the reference is unknown or invalid.
+fn decode_reference(name: &str) -> Option<String> {
+    if let Some(num) = name.strip_prefix('#') {
+        let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+            u32::from_str_radix(hex, 16).ok()?
+        } else {
+            num.parse::<u32>().ok()?
+        };
+        // Reject anything that is not a valid Unicode scalar value.
+        return char::from_u32(code).map(|c| c.to_string());
+    }
+    quick_xml::escape::resolve_predefined_entity(name).map(|s| s.to_string())
 }
 
 fn read_text(
@@ -200,20 +258,16 @@ fn read_text(
                 out.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
             }
             Event::GeneralRef(ref r) => {
-                // Resolve the five predefined entities and numeric character
-                // references; emit anything else (e.g. &nbsp;, &copy;) literally
-                // rather than failing the whole feed on one odd title.
-                if let Some(ch) = r.resolve_char_ref().map_err(|e| e.to_string())? {
-                    out.push(ch);
-                } else {
-                    let name = r.xml10_content();
-                    match quick_xml::escape::resolve_predefined_entity(&name) {
-                        Some(s) => out.push_str(s),
-                        None => {
-                            out.push('&');
-                            out.push_str(&name);
-                            out.push(';');
-                        }
+                // Decode predefined entities and numeric character references;
+                // emit anything else (unknown names, invalid numeric refs)
+                // literally rather than failing the whole feed on one odd title.
+                let name = r.xml10_content();
+                match decode_reference(&name) {
+                    Some(s) => out.push_str(&s),
+                    None => {
+                        out.push('&');
+                        out.push_str(&name);
+                        out.push(';');
                     }
                 }
             }
@@ -387,15 +441,37 @@ mod tests {
 
     #[test]
     fn unknown_entity_in_enclosure_url_is_tolerated() {
-        // The URL itself has no entity here, but a bogus entity elsewhere in the
-        // attribute set must not fail the feed.
+        // The bogus entity is inside the value we actually read (`url`), so this
+        // drives the tolerant attribute path. The valid `&amp;` in the same value
+        // must still be decoded; only the unknown `&bogus;` stays literal.
         let xml = br#"<rss><channel>
         <item><title>Has bad attr</title>
-          <enclosure url="https://e/a.torrent" type="application/x-bittorrent" x="&bogus;"/></item>
+          <enclosure url="https://e/a.torrent?q=1&amp;bogus;" type="application/x-bittorrent"/></item>
         </channel></rss>"#;
         let items = parse_feed(xml).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].torrent_url, "https://e/a.torrent");
+        assert_eq!(items[0].torrent_url, "https://e/a.torrent?q=1&bogus;");
+    }
+
+    #[test]
+    fn invalid_numeric_reference_is_tolerated() {
+        // Out-of-range numeric references must not fail the whole feed.
+        let xml = br#"<rss><channel>
+        <item><title>Bad &#x110000; ref</title>
+          <enclosure url="https://e/a.torrent" type="application/x-bittorrent"/></item>
+        </channel></rss>"#;
+        let items = parse_feed(xml).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Bad &#x110000; ref");
+    }
+
+    #[test]
+    fn unescape_tolerant_decodes_known_keeps_unknown() {
+        assert_eq!(unescape_tolerant("a&amp;b"), "a&b");
+        assert_eq!(unescape_tolerant("x&#65;y"), "xAy");
+        assert_eq!(unescape_tolerant("x&#x41;y"), "xAy");
+        assert_eq!(unescape_tolerant("a&nbsp;b"), "a&nbsp;b");
+        assert_eq!(unescape_tolerant("bare & ampersand"), "bare & ampersand");
     }
 
     #[test]
