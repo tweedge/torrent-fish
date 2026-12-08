@@ -25,29 +25,23 @@ cd "$(dirname "$0")/.."
 OUT_DIR="${OUT_DIR:-dist}"
 # Refuse dangerous output dirs: we clear it before writing (as root in CI/docker),
 # so OUT_DIR must not resolve to root, the repo checkout, or an ancestor of it.
+# Refuse dangerous output dirs: we clear it before writing (as root in CI/docker),
+# so OUT_DIR must not resolve to root, the repo checkout, or an ancestor of it.
 # Resolve to an absolute, normalized path (realpath -m tolerates non-existent
-# dirs) rather than guessing from string shape.
-if command -v realpath >/dev/null 2>&1; then
-  abs_out="$(realpath -m -- "$OUT_DIR")"
-  abs_repo="$(realpath -m -- "$PWD")"
-  case "$abs_out" in
-    "/" | "$abs_repo")
-      echo "refusing unsafe OUT_DIR '$OUT_DIR' (resolves to '$abs_out')" >&2; exit 1 ;;
-  esac
-  # Also refuse if the target is an ancestor of the checkout (wiping it would
-  # take the repo with it), e.g. OUT_DIR=/home/user when the repo is under it.
-  case "$abs_repo/" in
-    "$abs_out"/*)
-      echo "refusing unsafe OUT_DIR '$OUT_DIR' (ancestor of repo '$abs_out')" >&2; exit 1 ;;
-  esac
-else
-  # Fallback heuristic when realpath is unavailable.
-  norm="$(printf '%s' "$OUT_DIR" | sed 's#^\./##; s#/*$##')"
-  case "$norm" in
-    "" | . | .. | / | *..*)
-      echo "refusing unsafe OUT_DIR '$OUT_DIR' (resolves to '$norm')" >&2; exit 1 ;;
-  esac
-fi
+# dirs). realpath is also used later for the bundled library, so it is required.
+command -v realpath >/dev/null 2>&1 || { echo "this script requires 'realpath' (coreutils)" >&2; exit 1; }
+abs_out="$(realpath -m -- "$OUT_DIR")"
+abs_repo="$(realpath -m -- "$PWD")"
+case "$abs_out" in
+  "/" | "$abs_repo")
+    echo "refusing unsafe OUT_DIR '$OUT_DIR' (resolves to '$abs_out')" >&2; exit 1 ;;
+esac
+# Also refuse if the target is an ancestor of the checkout (wiping it would take
+# the repo with it), e.g. OUT_DIR=/home/user when the repo is under it.
+case "$abs_repo/" in
+  "$abs_out"/*)
+    echo "refusing unsafe OUT_DIR '$OUT_DIR' (ancestor of repo '$abs_out')" >&2; exit 1 ;;
+esac
 # Clean the output dir but do not remove it: it is often a bind mount (CI, docker).
 rm -rf "${OUT_DIR:?}"/* 2>/dev/null || true
 mkdir -p "$OUT_DIR"

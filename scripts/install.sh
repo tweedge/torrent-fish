@@ -133,6 +133,9 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
       *' '*) die "paths with spaces are not supported by the generated unit (got: '$v'); set PREFIX/TORRENTS_DIR without spaces" ;;
     esac
   done
+  case "${RSS:-}" in
+    *' '*) die "RSS feed URLs must not contain spaces (got: '$RSS')" ;;
+  esac
   esc() { printf '%s' "$1" | sed 's/%/%%/g'; }
 
   unit_dir="${HOME}/.config/systemd/user"
