@@ -251,6 +251,7 @@ fn refresh_feed(
         timeout,
         opts.proxy_url().as_deref(),
         opts.rss_allow_private,
+        opts.rss_limits(),
     ) {
         Ok(items) => items,
         Err(err) => {
@@ -280,7 +281,7 @@ fn refresh_feed(
             &item.torrent_url,
             timeout,
             opts.proxy_url().as_deref(),
-            rss::MAX_TORRENT_BODY,
+            opts.rss_max_torrent_bytes,
             opts.rss_allow_private,
         ) {
             Ok(b) => b,

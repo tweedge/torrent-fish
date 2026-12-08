@@ -8,14 +8,33 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
-/// Maximum bytes we will read from a feed document.
-pub const MAX_FEED_BODY: u64 = 16 * 1024 * 1024;
-/// Maximum bytes we will read from a single `.torrent`. Real torrents are tiny
-/// (tens of KB); this is a defensive ceiling, well under the feed cap.
-pub const MAX_TORRENT_BODY: u64 = 4 * 1024 * 1024;
-/// Maximum number of torrent items we will act on from a single feed. Prevents
-/// one hostile feed from spawning unbounded downloads and session entries.
-pub const MAX_ITEMS_PER_FEED: usize = 500;
+/// Default maximum bytes we will read from a feed document.
+pub const DEFAULT_MAX_FEED_BODY: u64 = 16 * 1024 * 1024;
+/// Default maximum bytes we will read from a single `.torrent`. Real torrents
+/// are tiny (tens of KB); this is a defensive ceiling, well under the feed cap.
+pub const DEFAULT_MAX_TORRENT_BODY: u64 = 4 * 1024 * 1024;
+/// Default maximum number of torrent items we will act on from a single feed.
+pub const DEFAULT_MAX_ITEMS_PER_FEED: usize = 500;
+
+/// Operator-tunable caps for a feed refresh. The defaults are deliberately
+/// conservative; they can be raised or lowered from the CLI for trusted feeds
+/// or constrained deployments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_feed_bytes: u64,
+    pub max_torrent_bytes: u64,
+    pub max_items: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_feed_bytes: DEFAULT_MAX_FEED_BODY,
+            max_torrent_bytes: DEFAULT_MAX_TORRENT_BODY,
+            max_items: DEFAULT_MAX_ITEMS_PER_FEED,
+        }
+    }
+}
 
 /// One torrent discovered in a feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,13 +175,14 @@ pub fn load_feed(
     timeout: Duration,
     proxy: Option<&str>,
     allow_private: bool,
+    limits: Limits,
 ) -> Result<Vec<FeedItem>, String> {
-    let body = fetch(url, timeout, proxy, MAX_FEED_BODY, allow_private)?;
+    let body = fetch(url, timeout, proxy, limits.max_feed_bytes, allow_private)?;
     if !looks_like_feed(&body) {
         return Err("response does not look like an RSS/Atom feed".to_string());
     }
     let mut items = parse_feed(&body)?;
-    items.truncate(MAX_ITEMS_PER_FEED);
+    items.truncate(limits.max_items);
     for item in &mut items {
         item.torrent_url = resolve_url(url, &item.torrent_url);
     }

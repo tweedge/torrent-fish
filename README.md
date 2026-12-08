@@ -96,7 +96,7 @@ RSS behavior in detail:
 * If a feed refresh **fails** (HTTP error, timeout, invalid XML, etc.), that feed's previously-served torrents are kept as-is - a transient outage never drops torrents you are already serving. Local torrents are always kept regardless of feeds.
 * If a refresh **succeeds**, torrents the feed no longer advertises are removed from the session (local torrents are never removed). Torrents advertised by any other feed are kept.
 * Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
-* **Safety:** feed contents are untrusted. Fetches are time- and size-bounded (16 MiB per feed, 4 MiB per `.torrent`, at most 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors.
+* **Safety:** feed contents are untrusted. Fetches are time- and size-bounded by configurable caps (`--rss-max-feed-bytes`, default 16 MiB per feed; `--rss-max-torrent-bytes`, default 4 MiB per `.torrent`; `--rss-max-items`, default 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors.
 
 The full option list is available with `--help`, grouped into sources, serving options, rate limits, and other:
 
@@ -118,6 +118,9 @@ SOURCES (provide at least one of --load-path / --rss):
                             Default: 30.
   --rss-allow-private       Allow feeds/torrents to reach loopback/private/
                             internal addresses (off by default; SSRF guard).
+  --rss-max-feed-bytes=N    Max bytes read from a feed document (16 MiB).
+  --rss-max-torrent-bytes=N Max bytes read from a single .torrent (4 MiB).
+  --rss-max-items=N         Max torrent items acted on from one feed (500).
 
 SERVING (all optional):
   -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
