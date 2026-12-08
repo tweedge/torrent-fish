@@ -98,7 +98,7 @@ RSS behavior in detail:
 * Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
 * **Safety:** feed contents are untrusted. Fetches are time- and size-bounded by configurable caps (`--rss-max-feed-bytes`, default 16 MiB per feed; `--rss-max-torrent-bytes`, default 4 MiB per `.torrent`; `--rss-max-items`, default 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors. Note that when `--proxy-host` is set, the resolver checks the **proxy** address, so a loopback/private proxy requires `--rss-allow-private` as well (and, because the proxy performs the outbound request, the SSRF guard cannot inspect the ultimate target it reaches).
 
-The full option list is available with `--help`, grouped into sources, serving options, rate limits, and other:
+The full option list is available with `--help`, grouped into sources, serving options, rate limits, and advanced settings:
 
 ```
 % torrent-fish --help
