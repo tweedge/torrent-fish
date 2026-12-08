@@ -217,6 +217,9 @@ SOURCES (provide at least one of --load-path / --rss):
                             or internal addresses. Off by default: feed contents
                             are untrusted, so internal targets are refused (SSRF
                             protection). Enable only for trusted local mirrors.
+                            Note: with --proxy-host, the proxy address itself is
+                            checked; add this flag if the proxy is loopback or
+                            on a private network.
   --rss-max-feed-bytes=N    Max bytes read from a feed document.
                             Default: 16777216 (16 MiB).
   --rss-max-torrent-bytes=N Max bytes read from a single .torrent.

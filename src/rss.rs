@@ -70,11 +70,36 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00
                 // fe80::/10 link-local
                 || (s[0] & 0xffc0) == 0xfe80
-                // ::ffff:a.b.c.d and other IPv4-mapped forms
+                // ::ffff:a.b.c.d IPv4-mapped
                 || v6
                     .to_ipv4_mapped()
                     .map(|v4| is_blocked_ip(IpAddr::V4(v4)))
                     .unwrap_or(false)
+                // ::a.b.c.d IPv4-compatible (deprecated but still routable)
+                || (s[0..6] == [0, 0, 0, 0, 0, 0])
+                    && !(s[6] == 0 && s[7] == 0)
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[6] >> 8) as u8,
+                        (s[6] & 0xff) as u8,
+                        (s[7] >> 8) as u8,
+                        (s[7] & 0xff) as u8,
+                    )))
+                // 64:ff9b::/96 NAT64 -> embedded IPv4
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[6] >> 8) as u8,
+                        (s[6] & 0xff) as u8,
+                        (s[7] >> 8) as u8,
+                        (s[7] & 0xff) as u8,
+                    )))
+                // 2002::/16 6to4 -> embedded IPv4 in bits 16..48
+                || (s[0] == 0x2002)
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[1] >> 8) as u8,
+                        (s[1] & 0xff) as u8,
+                        (s[2] >> 8) as u8,
+                        (s[2] & 0xff) as u8,
+                    )))
         }
     }
 }
@@ -158,13 +183,15 @@ pub fn fetch(
     Ok(body)
 }
 
-/// True if the first chunk of `body` looks like an RSS/Atom/RDF document. Used
-/// to avoid treating a stray HTML/plaintext 200 response (e.g. a captive portal
-/// or CDN error page) as a valid-but-empty feed and pruning everything.
+/// True if `body` looks like an RSS/Atom/RDF document, detected by an actual
+/// feed root element. Used to avoid treating a stray HTML/XHTML/plaintext 200
+/// response (captive portal, CDN error page, XML error document) as a
+/// valid-but-empty feed and pruning everything. We deliberately do *not* accept a
+/// bare `<?xml` declaration, since an XHTML error page also starts that way.
 fn looks_like_feed(body: &[u8]) -> bool {
     let head = &body[..body.len().min(64 * 1024)];
     let lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
-    [b"<rss".as_slice(), b"<feed", b"<rdf:rdf", b"<?xml"]
+    [b"<rss".as_slice(), b"<feed", b"<rdf:rdf", b"<atom:feed"]
         .iter()
         .any(|needle| lower.windows(needle.len()).any(|w| w == *needle))
 }
@@ -181,8 +208,7 @@ pub fn load_feed(
     if !looks_like_feed(&body) {
         return Err("response does not look like an RSS/Atom feed".to_string());
     }
-    let mut items = parse_feed(&body)?;
-    items.truncate(limits.max_items);
+    let mut items = parse_feed_limited(&body, limits.max_items)?;
     for item in &mut items {
         item.torrent_url = resolve_url(url, &item.torrent_url);
     }
@@ -193,7 +219,15 @@ pub fn load_feed(
 ///
 /// An `<item>`/`<entry>` is a torrent if it has an `<enclosure>`/`<link>` whose
 /// `type` is `application/x-bittorrent` or whose URL ends in `.torrent`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
+    parse_feed_limited(xml, usize::MAX)
+}
+
+/// Like [`parse_feed`], but stops collecting after `max_items` torrents so a
+/// hostile feed cannot force the allocation of an unbounded `Vec<FeedItem>`.
+/// Parsing halts entirely once the cap is hit (no need to read the rest).
+pub fn parse_feed_limited(xml: &[u8], max_items: usize) -> Result<Vec<FeedItem>, String> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -255,6 +289,11 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
                     }
                     in_item = false;
                     title.clear();
+                    // Stop reading once the cap is reached: the rest of the
+                    // document cannot add anything we would act on.
+                    if items.len() >= max_items {
+                        break;
+                    }
                 }
             }
             Event::Eof => {
@@ -410,8 +449,10 @@ fn read_text(
                     break;
                 }
             }
-            // End of input mid-title (e.g. truncated document): stop reading this
-            // title rather than erroring; the caller treats the feed as parsed.
+            // End of input mid-title: stop collecting this title. The outer
+            // parser will see EOF with unclosed tags and return an error, which
+            // the caller treats as a failed refresh (keeping the last good set)
+            // rather than silently serving a partial result.
             Event::Eof => break,
             _ => {}
         }
@@ -635,6 +676,12 @@ mod tests {
             "::1",
             "fe80::1",
             "fc00::1",
+            // NAT64 / 6to4 / IPv4-compatible encodings of 127.0.0.1 / 10.0.0.1 / 169.254.169.254
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
+            "2002:a00:1::",
         ] {
             assert!(is_blocked_ip(s.parse().unwrap()), "{s} should be blocked");
         }
@@ -644,9 +691,29 @@ mod tests {
     }
 
     #[test]
+    fn parse_stops_at_item_cap() {
+        // Many items, small cap: we must stop early, not materialize everything.
+        let mut xml = String::from("<rss><channel>");
+        for i in 0..1000 {
+            xml.push_str(&format!(
+                "<item><title>t{i}</title><enclosure url=\"https://e/{i}.torrent\"/></item>"
+            ));
+        }
+        xml.push_str("</channel></rss>");
+        let items = parse_feed_limited(xml.as_bytes(), 5).unwrap();
+        assert_eq!(items.len(), 5);
+    }
+
+    #[test]
     fn looks_like_feed_detects_non_feed() {
         assert!(looks_like_feed(b"<?xml version=\"1.0\"?><rss>"));
         assert!(looks_like_feed(b"<feed xmlns=\"...\">"));
+        assert!(looks_like_feed(b"<rdf:RDF>"));
+        // XHTML/XML error pages start with <?xml but are not feeds: must reject
+        // so they cannot parse to zero items and prune everything.
+        assert!(!looks_like_feed(
+            b"<?xml version=\"1.0\"?><html><body>err</body></html>"
+        ));
         assert!(!looks_like_feed(b"<html><body>maintenance</body></html>"));
         assert!(!looks_like_feed(b"not xml at all <<<"));
     }
