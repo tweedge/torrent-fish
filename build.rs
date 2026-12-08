@@ -44,6 +44,13 @@ fn main() {
     println!("cargo:rustc-link-lib=torrent-rasterbar");
     println!("cargo:rustc-link-lib=pthread");
 
+    // Make the binary find a libtorrent bundled next to it, so the precompiled
+    // release tarballs do not require the user to install libtorrent-rasterbar.
+    // Layout: <prefix>/bin/torrent-fish -> <prefix>/lib/torrent-fish/lib*.so.
+    // RPATH is searched before the default paths, but if the bundled copy is
+    // absent (e.g. a `cargo install` build) the system libtorrent is still used.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/torrent-fish");
+
     println!("cargo:rerun-if-changed=shim/torrent_fish_shim.cpp");
     println!("cargo:rerun-if-changed=shim/torrent_fish_shim.h");
     println!("cargo:rerun-if-changed=src/bridge.rs");

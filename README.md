@@ -98,6 +98,52 @@ RSS behavior in detail:
 * Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
 * **Safety:** feed contents are untrusted. Fetches are time- and size-bounded by configurable caps (`--rss-max-feed-bytes`, default 16 MiB per feed; `--rss-max-torrent-bytes`, default 4 MiB per `.torrent`; `--rss-max-items`, default 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors. Note that when `--proxy-host` is set, the resolver checks the **proxy** address, so a loopback/private proxy requires `--rss-allow-private` as well (and, because the proxy performs the outbound request, the SSRF guard cannot inspect the ultimate target it reaches).
 
+### Install (prebuilt release)
+
+No Rust toolchain required. Grab the install script, which fetches the latest
+Linux `amd64`/`arm64` release from GitHub, verifies it against the release's
+`SHA256SUMS` when available, and installs the binary plus the one shared library
+it needs:
+
+```
+% curl -fsSL https://raw.githubusercontent.com/tweedge/torrent-fish/main/scripts/install.sh | sh
+```
+
+It installs under `/usr/local` when run as root, otherwise under `~/.local`.
+Override with environment variables:
+
+```
+% VERSION=v1.0.0 PREFIX=~/bin sh install.sh      # pin a version and prefix
+% INSTALL_SERVICE=1 TORRENTS_DIR=~/torrents sh install.sh   # also set up systemd
+```
+
+The release tarball is self-contained apart from the host's baseline C/C++ and
+OpenSSL runtime: it bundles `libtorrent-rasterbar` (the one library a stock
+distro lacks) and points the binary at it with an `$ORIGIN` RUNPATH, so there is
+no `libtorrent` package to install. Artifacts require **Ubuntu 22.04+ / Debian
+12+** (glibc 2.35+, OpenSSL 3) and run on any such `amd64` or `arm64` host. To
+build one yourself, see `scripts/release.Dockerfile` and
+`scripts/build-release.sh`, which is the same path CI uses.
+
+You can also download `torrent-fish-<version>-linux-<arch>.tar.gz` and its
+`SHA256SUMS` directly from the [releases page](https://github.com/tweedge/torrent-fish/releases).
+
+### Run without Docker (systemd)
+
+The binary runs fine in the foreground — `torrent-fish -l /srv/torrents -p 6881`
+— which works under any supervisor. For systemd, a hardened unit is provided in
+[`deploy/torrent-fish.service`](deploy/torrent-fish.service):
+
+```
+% sudo install -m 0644 deploy/torrent-fish.service /etc/systemd/system/
+% sudo systemctl daemon-reload
+% sudo systemctl enable --now torrent-fish.service
+% journalctl -u torrent-fish -f
+```
+
+The install script can also lay this out as a **user** service (`INSTALL_SERVICE=1`),
+including overriding the torrents directory, port, and optional `RSS=` feeds.
+
 The full option list is available with `--help`, grouped into sources, serving options, rate limits, and advanced settings:
 
 ```
@@ -170,7 +216,7 @@ Examples:
 
 torrent-fish is written in Rust. The release binary is roughly a megabyte and, because the Rust standard library is statically linked, it has almost no runtime dependencies of its own (libtorrent and the C++ runtime are the only shared libraries; RSS support reuses the OpenSSL that libtorrent already links rather than bundling its own TLS stack). The `Dockerfile` produces a [distroless](https://github.com/GoogleContainerTools/distroless) image as a non-root user, so the runtime image contains only the binary and the libtorrent/C++ runtime it needs - no shell, package manager, or build toolchain. Distroless images keep the image small, give attackers far fewer tools to work with if they get in, and cut the noise from dependency scanners down to just what your application actually uses - see [this write-up on converting Python apps to distroless](https://chris.partridge.tech/2024/distroless-python-in-minutes/) for the details and tradeoffs. The distroless image is roughly 16 MB with 11 packages when built, and idles at a few MB of RAM.
 
-`ci.yml` builds and tests the binary and proves the core invariant end-to-end (a magnet-only peer receives metadata while the peer downloads **zero payload bytes**). The test uses a real, vendored Big Buck Bunny torrent and the binary's own `--probe-metadata` mode as the peer, so it needs no Python or external torrent client. `docker.yml` builds the container image, verifies the same serve/no-payload behavior inside the container, and emits a security **SBOM** for the shipped image. When run in a [Firecracker microVM](https://firecracker-microvm.github.io/) on [Fly](https://fly.io/), the entire torrent-fish instance consumes only a few MB of RAM and several KB/s of bandwidth. This fits easily into Fly's smallest current offering - 1 core, 256MB RAM - *and* customers currently get three of those instances free-forever (as of May 2022).
+`ci.yml` builds and tests the binary and proves the core invariant end-to-end (a magnet-only peer receives metadata while the peer downloads **zero payload bytes**). The test uses a real, vendored Big Buck Bunny torrent and the binary's own `--probe-metadata` mode as the peer, so it needs no Python or external torrent client. `docker.yml` builds the container image, verifies the same serve/no-payload behavior inside the container, and emits a security **SBOM** for the shipped image. `release.yml` builds self-contained Linux `amd64`/`arm64` tarballs on each native runner when a version tag is pushed. When run in a [Firecracker microVM](https://firecracker-microvm.github.io/) on [Fly](https://fly.io/), the entire torrent-fish instance consumes only a few MB of RAM and several KB/s of bandwidth, which fits comfortably inside a 256 MB machine.
 
 #### Under the Hood
 

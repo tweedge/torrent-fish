@@ -1,0 +1,103 @@
+name: release
+
+# Builds self-contained torrent-fish tarballs for linux/amd64 and linux/arm64
+# and publishes them as a GitHub release whenever a version tag is pushed.
+# Versioning: stable releases are `x.y.z` (e.g. v1.0.0); suffixed tags (e.g.
+# v1.0.1-beta, -rc, -alpha) publish as prereleases.
+#
+#   git tag v1.0.0 && git push origin v1.0.0            # stable
+#   git tag v1.0.1-beta && git push origin v1.0.1-beta  # prerelease
+#
+# Also runnable via workflow_dispatch to build artifacts without publishing.
+#
+# No repo secrets needed: GITHUB_TOKEN (contents: write) creates the release.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # One matrix leg per architecture, each on a native runner of that arch so we
+  # never rely on emulation. The tarball bundles libtorrent; see
+  # scripts/build-release.sh and scripts/release.Dockerfile.
+  build:
+    name: build linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runs-on: ubuntu-latest
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release container
+        run: docker build -f scripts/release.Dockerfile -t torrent-fish-release .
+
+      - name: Build tarball
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker run --rm \
+            -e VERSION="${VERSION}" \
+            -v "$PWD/dist:/out" \
+            torrent-fish-release
+          ls -la dist/
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: torrent-fish-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./*.tar.gz > SHA256SUMS
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Anything that is not a plain vX.Y.Z is a prerelease; this catches
+          # v1.0.0-beta, v1.0.0-rc.2, v1.0.0-alpha.3, etc.
+          args=()
+          if ! printf '%s' "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            args+=(--prerelease)
+          fi
+          # Idempotent: if the release already exists (e.g. a re-run), upload or
+          # overwrite the assets instead of failing with HTTP 422.
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS -R "$REPO" --clobber
+          else
+            gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+              -R "$REPO" \
+              --title "$TAG" \
+              --generate-notes \
+              "${args[@]}"
+          fi

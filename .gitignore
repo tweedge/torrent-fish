@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# Release artifacts
+/dist/
+
 # Editor / OS
 .DS_Store
 .idea/
