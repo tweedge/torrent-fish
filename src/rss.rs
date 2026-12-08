@@ -277,6 +277,11 @@ pub fn parse_feed_limited(xml: &[u8], max_items: usize) -> Result<Vec<FeedItem>,
                 let name = name.as_ref();
                 if (name == "item" || name == "entry") && in_item {
                     if let Some(url) = torrent_url.take() {
+                        // Respect the cap before pushing so `max_items == 0`
+                        // yields zero items (not one).
+                        if items.len() >= max_items {
+                            break;
+                        }
                         let title = if title.trim().is_empty() {
                             url.clone()
                         } else {
@@ -289,11 +294,6 @@ pub fn parse_feed_limited(xml: &[u8], max_items: usize) -> Result<Vec<FeedItem>,
                     }
                     in_item = false;
                     title.clear();
-                    // Stop reading once the cap is reached: the rest of the
-                    // document cannot add anything we would act on.
-                    if items.len() >= max_items {
-                        break;
-                    }
                 }
             }
             Event::Eof => {
@@ -682,6 +682,9 @@ mod tests {
             "64:ff9b::a9fe:a9fe",
             "2002:7f00:1::",
             "2002:a00:1::",
+            "::7f00:1",
+            "::a00:1",
+            "::a9fe:a9fe",
         ] {
             assert!(is_blocked_ip(s.parse().unwrap()), "{s} should be blocked");
         }
@@ -702,6 +705,8 @@ mod tests {
         xml.push_str("</channel></rss>");
         let items = parse_feed_limited(xml.as_bytes(), 5).unwrap();
         assert_eq!(items.len(), 5);
+        // max_items == 0 must yield zero items (cap checked before push).
+        assert_eq!(parse_feed_limited(xml.as_bytes(), 0).unwrap().len(), 0);
     }
 
     #[test]
