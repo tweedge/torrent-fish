@@ -203,6 +203,8 @@ Usage: torrent-fish [options]
 
 A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
 
+  -h, --help                Show this help and exit.
+
 SOURCES (provide at least one of --load-path / --rss):
   -l, --load-path=PATH      Directory of local .torrent files to serve.
                             Default: /opt (the container's mount point).
@@ -235,7 +237,6 @@ ADVANCED (optional; change with care):
                             Route HTTP through a proxy. Default port: 8080.
                             Note: with a proxy set, the proxy address itself is
                             checked by the SSRF guard.
-  -h, --help                Show this help and exit.
 
   RSS safety (defaults are safe; feed contents are untrusted):
   --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
