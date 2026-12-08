@@ -25,8 +25,6 @@ cd "$(dirname "$0")/.."
 OUT_DIR="${OUT_DIR:-dist}"
 # Refuse dangerous output dirs: we clear it before writing (as root in CI/docker),
 # so OUT_DIR must not resolve to root, the repo checkout, or an ancestor of it.
-# Refuse dangerous output dirs: we clear it before writing (as root in CI/docker),
-# so OUT_DIR must not resolve to root, the repo checkout, or an ancestor of it.
 # Resolve to an absolute, normalized path (realpath -m tolerates non-existent
 # dirs). realpath is also used later for the bundled library, so it is required.
 command -v realpath >/dev/null 2>&1 || { echo "this script requires 'realpath' (coreutils)" >&2; exit 1; }
