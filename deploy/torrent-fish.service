@@ -1,0 +1,35 @@
+[Unit]
+Description=torrent-fish metadata-only BitTorrent peer
+Documentation=https://github.com/tweedge/torrent-fish
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust the flags to taste (see `torrent-fish --help`). This example serves a
+# local directory of .torrent files:
+ExecStart=/usr/local/bin/torrent-fish -l /srv/torrents -p 6881
+Restart=always
+RestartSec=10
+
+# Unprivileged runtime: the process only needs read access to its torrents and
+# the ability to bind 6881 (>1024, so no privileges needed).
+DynamicUser=yes
+StateDirectory=torrent-fish
+# With DynamicUser, point --load-path at a readable directory, e.g. a bind mount
+# or a path with world/group read. For a fixed system user instead, delete
+# DynamicUser and uncomment:
+#User=torrent-fish
+#Group=torrent-fish
+
+# Light hardening; torrent-fish writes nothing and needs no privileges.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+# Bound the file descriptors the BitTorrent listener may open.
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target
