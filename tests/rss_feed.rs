@@ -188,7 +188,7 @@ fn probe_metadata_timeout(torrent: &Path, port: u16, timeout_ms: u64) -> Option<
 }
 
 #[test]
-fn serves_feed_torrent_and_survives_feed_failure() {
+fn serves_feed_torrent_with_no_payload() {
     let dir = tempdir("feed");
     let save = dir.join("save");
     std::fs::create_dir_all(&save).unwrap();
@@ -205,9 +205,9 @@ fn serves_feed_torrent_and_survives_feed_failure() {
         .arg("--rss")
         .arg(server.feed_url())
         .arg("--rss-refresh")
-        .arg("1")
+        .arg("0")
         .env("TF_METRICS", "1")
-        .env("TF_METRICS_SECS", "6")
+        .env("TF_METRICS_SECS", "4")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -216,9 +216,6 @@ fn serves_feed_torrent_and_survives_feed_failure() {
     // Wait for the torrent to be added and served.
     std::thread::sleep(Duration::from_millis(1200));
     assert!(server.hits() >= 1, "feed was never fetched");
-
-    // Flip the feed to failing; the initially-fetched torrent must keep serving.
-    server.set_ok(false);
 
     let served_name = probe_metadata(&staged, port);
     let metrics = read_metrics(&mut child).expect("metrics output");
@@ -241,6 +238,63 @@ fn serves_feed_torrent_and_survives_feed_failure() {
         let entries: Vec<_> = std::fs::read_dir(&save).unwrap().flatten().collect();
         assert!(entries.is_empty(), "torrent-fish wrote data to save path");
     }
+}
+
+#[test]
+fn survives_failed_feed_refresh() {
+    // No TF_METRICS: run the real steady-state loop so periodic refreshes
+    // actually execute. After flipping the feed to HTTP 500, at least one
+    // refresh must have happened while failing, and the torrent must keep
+    // serving.
+    let dir = tempdir("survive");
+    let save = dir.join("save");
+    std::fs::create_dir_all(&save).unwrap();
+    let staged = dir.join("big-buck-bunny.torrent");
+    std::fs::copy(FIXTURE, &staged).unwrap();
+
+    let server = Server::start(feed_with("/torrent"));
+    let port = 17865u16;
+    let mut child = Command::new(bin())
+        .arg("-s")
+        .arg(&save)
+        .arg("-p")
+        .arg(port.to_string())
+        .arg("--rss")
+        .arg(server.feed_url())
+        .arg("--rss-refresh")
+        .arg("1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn torrent-fish");
+
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        probe_metadata(&staged, port).as_deref(),
+        Some("Big Buck Bunny"),
+        "torrent was not served at startup"
+    );
+
+    // Flip to failing; capture hits, wait >1 refresh interval, and confirm a
+    // refresh actually ran while the feed was failing.
+    server.set_ok(false);
+    let hits_before = server.hits();
+    std::thread::sleep(Duration::from_millis(2500));
+    let hits_after = server.hits();
+
+    let still_served = probe_metadata(&staged, port);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(
+        hits_after > hits_before,
+        "no refresh occurred while the feed was failing (test does not exercise the failure path)"
+    );
+    assert_eq!(
+        still_served.as_deref(),
+        Some("Big Buck Bunny"),
+        "torrent stopped serving after a failed feed refresh"
+    );
 }
 
 #[test]

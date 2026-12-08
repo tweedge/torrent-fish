@@ -105,12 +105,14 @@ rust::String Session::add_torrent(rust::Slice<const std::uint8_t> data,
   std::string const infohash = info_hash_hex(info_hashes);
 
   // Duplicate detection: if the session already serves this torrent, report it
-  // as present rather than relying on libtorrent's duplicate behavior.
-  lt::torrent_handle existing =
-      info_hashes.has_v1() ? impl_->session.find_torrent(info_hashes.v1)
-                           : lt::torrent_handle{};
-  if (existing.is_valid()) {
-    return rust::String("present\t" + infohash + "\t" + existing.status().name);
+  // as present rather than relying on libtorrent's duplicate behavior (it
+  // throws unless duplicate_is_error is cleared). Compare on the same
+  // best-available hash used elsewhere so v2-only torrents are covered too;
+  // find_torrent() only accepts a v1 SHA-1 hash.
+  for (lt::torrent_handle const& h : impl_->session.get_torrents()) {
+    if (h.is_valid() && info_hash_hex(h.info_hashes()) == infohash) {
+      return rust::String("present\t" + infohash + "\t" + h.status().name);
+    }
   }
 
   lt::add_torrent_params atp;
@@ -119,6 +121,9 @@ rust::String Session::add_torrent(rust::Slice<const std::uint8_t> data,
   atp.storage_mode = lt::storage_mode_sparse;
   atp.flags |= lt::torrent_flags::upload_mode;
   atp.flags &= ~lt::torrent_flags::auto_managed;
+  // Belt and suspenders: if a torrent raced in, return the existing handle
+  // instead of throwing on duplicate.
+  atp.flags &= ~lt::torrent_flags::duplicate_is_error;
 
   lt::torrent_handle handle = impl_->session.add_torrent(atp);
 

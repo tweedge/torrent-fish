@@ -169,10 +169,15 @@ fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<Stri
     for a in e.attributes().with_checks(false) {
         let a = a.map_err(|err| format!("bad attribute: {err}"))?;
         if a.key.local_name().as_ref().eq_ignore_ascii_case(name) {
-            let v = a
+            // Tolerate unknown/HTML entities (e.g. &nbsp;) in attribute values:
+            // real feeds emit them even though they are not valid XML. Prefer
+            // the fully-normalized value; on any entity error, fall back to the
+            // raw value (entities left literal) rather than failing the feed.
+            let value = a
                 .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|err| format!("bad attribute value: {err}"))?;
-            return Ok(Some(v.into_owned()));
+                .map(|v| v.into_owned())
+                .unwrap_or_else(|_| a.value.clone().into_owned());
+            return Ok(Some(value));
         }
     }
     Ok(None)
@@ -195,13 +200,20 @@ fn read_text(
                 out.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
             }
             Event::GeneralRef(ref r) => {
+                // Resolve the five predefined entities and numeric character
+                // references; emit anything else (e.g. &nbsp;, &copy;) literally
+                // rather than failing the whole feed on one odd title.
                 if let Some(ch) = r.resolve_char_ref().map_err(|e| e.to_string())? {
                     out.push(ch);
                 } else {
                     let name = r.xml10_content();
                     match quick_xml::escape::resolve_predefined_entity(&name) {
                         Some(s) => out.push_str(s),
-                        None => return Err(format!("unknown entity &{name};")),
+                        None => {
+                            out.push('&');
+                            out.push_str(&name);
+                            out.push(';');
+                        }
                     }
                 }
             }
@@ -355,6 +367,35 @@ mod tests {
     #[test]
     fn invalid_xml_errors() {
         assert!(parse_feed(b"<rss><channel><item>").is_err());
+    }
+
+    #[test]
+    fn unknown_entities_are_tolerated() {
+        // HTML entities that are not valid XML but are widely emitted should not
+        // fail the whole feed: they are kept literally, and other items parse.
+        let xml = br#"<rss><channel>
+        <item><title>One&nbsp;Two &copy; 2026</title>
+          <enclosure url="https://e/a.torrent" type="application/x-bittorrent"/></item>
+        <item><title>Plain</title>
+          <enclosure url="https://e/b.torrent" type="application/x-bittorrent"/></item>
+        </channel></rss>"#;
+        let items = parse_feed(xml).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "One&nbsp;Two &copy; 2026");
+        assert_eq!(items[1].title, "Plain");
+    }
+
+    #[test]
+    fn unknown_entity_in_enclosure_url_is_tolerated() {
+        // The URL itself has no entity here, but a bogus entity elsewhere in the
+        // attribute set must not fail the feed.
+        let xml = br#"<rss><channel>
+        <item><title>Has bad attr</title>
+          <enclosure url="https://e/a.torrent" type="application/x-bittorrent" x="&bogus;"/></item>
+        </channel></rss>"#;
+        let items = parse_feed(xml).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].torrent_url, "https://e/a.torrent");
     }
 
     #[test]
