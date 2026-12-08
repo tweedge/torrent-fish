@@ -23,10 +23,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT_DIR="${OUT_DIR:-dist}"
-# Refuse dangerous output dirs: we clear it before writing, so a stray OUT_DIR=.
-# or OUT_DIR=/ would wipe the checkout or the host.
-case "$OUT_DIR" in
-  / | . | .. | */../* | ../* | */.. ) echo "refusing unsafe OUT_DIR '$OUT_DIR'" >&2; exit 1 ;;
+# Refuse dangerous output dirs: we clear it before writing, so a stray OUT_DIR=.,
+# OUT_DIR=./, OUT_DIR=/ etc. would wipe the checkout or the host. Normalize away
+# leading ./ and trailing slashes, then reject anything that resolves to the cwd,
+# a parent, or root.
+norm="$(printf '%s' "$OUT_DIR" | sed 's#^\./##; s#/*$##')"
+case "$norm" in
+  "" | . | .. | / | *..*)
+    echo "refusing unsafe OUT_DIR '$OUT_DIR' (resolves to '$norm')" >&2
+    exit 1
+    ;;
 esac
 # Clean the output dir but do not remove it: it is often a bind mount (CI, docker).
 rm -rf "${OUT_DIR:?}"/* 2>/dev/null || true
