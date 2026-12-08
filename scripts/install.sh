@@ -117,21 +117,23 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
 
   # torrent-fish exits non-zero when there is nothing to serve (no local
   # torrents and no feeds), and Restart=always would then crash-loop forever.
-  # Refuse to install a service that is guaranteed to do that.
-  if [ -z "${RSS:-}" ] && [ -z "$(find "$TORRENTS_DIR" -maxdepth 1 -name '*.torrent' -print -quit 2>/dev/null)" ]; then
+  # Refuse to install a service that is guaranteed to do that. Match the binary's
+  # behavior: it scans the load path recursively, so look recursively here too.
+  if [ -z "${RSS:-}" ] && [ -z "$(find "$TORRENTS_DIR" -name '*.torrent' -print -quit 2>/dev/null)" ]; then
     die "refusing to install a service: ${TORRENTS_DIR} has no .torrent files and RSS is unset.
-       Put .torrent files in ${TORRENTS_DIR}, or pass RSS=<feed-url>.
+       Put .torrent files in ${TORRENTS_DIR} (subdirectories are fine), or pass RSS=<feed-url>.
        (Without sources torrent-fish exits 1 and the unit would restart-loop.)"
   fi
 
-  # Spaces or '%' in any interpolated path would corrupt the unit (systemd
-  # specifier expansion). Fail early with a clear message instead.
-  for v in "$BIN_DIR" "$TORRENTS_DIR" "${SAVE_PATH:-}" "${RSS:-}"; do
+  # Spaces in any interpolated path would corrupt the generated unit; fail early
+  # with a clear message. '%' is legal (e.g. percent-encoded RSS URLs) but must be
+  # escaped as '%%' in a unit file, which we do when writing it below.
+  for v in "$BIN_DIR" "$TORRENTS_DIR" "${SAVE_PATH:-}"; do
     case "$v" in
       *' '*) die "paths with spaces are not supported by the generated unit (got: '$v'); set PREFIX/TORRENTS_DIR without spaces" ;;
-      *%*) die "values containing '%' are not supported by the generated unit (got: '$v')" ;;
     esac
   done
+  esc() { printf '%s' "$1" | sed 's/%/%%/g'; }
 
   unit_dir="${HOME}/.config/systemd/user"
   mkdir -p "$unit_dir"
@@ -147,6 +149,7 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
     done
     IFS="$old_ifs"
   fi
+  exec_start="$(esc "${BIN_DIR}/torrent-fish ${flags}")"
 
   cat > "${unit_dir}/torrent-fish.service" <<EOF
 [Unit]
@@ -157,7 +160,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${BIN_DIR}/torrent-fish ${flags}
+ExecStart=${exec_start}
 Restart=always
 RestartSec=10
 
