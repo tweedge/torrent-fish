@@ -213,19 +213,6 @@ SOURCES (provide at least one of --load-path / --rss):
                             startup. Default: 3600 (1 hour).
   --rss-timeout=SECONDS     Per-request HTTP timeout for feeds and torrents.
                             Default: 30.
-  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
-                            or internal addresses. Off by default: feed contents
-                            are untrusted, so internal targets are refused (SSRF
-                            protection). Enable only for trusted local mirrors.
-                            Note: with --proxy-host, the proxy address itself is
-                            checked; add this flag if the proxy is loopback or
-                            on a private network.
-  --rss-max-feed-bytes=N    Max bytes read from a feed document.
-                            Default: 16777216 (16 MiB).
-  --rss-max-torrent-bytes=N Max bytes read from a single .torrent.
-                            Default: 4194304 (4 MiB).
-  --rss-max-items=N         Max torrent items acted on from one feed.
-                            Default: 500.
 
 SERVING (all optional):
   -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
@@ -243,10 +230,25 @@ RATE LIMITS (optional; 0 means unlimited):
   -u, --max-upload-rate=KB/S
                             Maximum upload rate in kB/s (metadata serving).
 
-OTHER (optional):
+ADVANCED (optional; change with care):
   -r, --proxy-host=HOST[:PORT]
                             Route HTTP through a proxy. Default port: 8080.
+                            Note: with a proxy set, the proxy address itself is
+                            checked by the SSRF guard.
   -h, --help                Show this help and exit.
+
+  RSS safety (defaults are safe; feed contents are untrusted):
+  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
+                            or internal addresses. Off by default: internal
+                            targets are refused (SSRF protection). Enable only for
+                            trusted local mirrors, or when the proxy is loopback
+                            or on a private network.
+  --rss-max-feed-bytes=N    Max bytes read from a feed document.
+                            Default: 16777216 (16 MiB).
+  --rss-max-torrent-bytes=N Max bytes read from a single .torrent.
+                            Default: 4194304 (4 MiB).
+  --rss-max-items=N         Max torrent items acted on from one feed.
+                            Default: 500.
 
 Examples:
   # Serve local torrents only
