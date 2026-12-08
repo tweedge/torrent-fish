@@ -19,10 +19,22 @@ class Session {
           bool has_proxy, ::rust::Str proxy_hostname, ::std::uint16_t proxy_port);
   ~Session();
 
-  // Adds a .torrent file and configures it as metadata-only (upload_mode on,
-  // auto_managed off, every piece priority 0, then resumed). Returns the
-  // torrent's display name on success, throws on invalid/corrupt torrents.
-  ::rust::String add_torrent(::rust::Str path, ::rust::Str save_path);
+  // Adds a .torrent (raw bencoded bytes) and configures it as metadata-only
+  // (upload_mode on, auto_managed off, every piece priority 0, then resumed).
+  // Returns a tab-separated status string:
+  //   "added\t<infohash-hex>\t<name>"     torrent newly added
+  //   "present\t<infohash-hex>\t<name>"   identical torrent already in session
+  // Throws on invalid/corrupt torrent data.
+  ::rust::String add_torrent(::rust::Slice<const ::std::uint8_t> data,
+                             ::rust::Str save_path);
+
+  // Removes the torrent whose v1 (or, for v2-only torrents, truncated) info
+  // hash matches `infohash_hex` (40 lowercase hex chars). Returns true if a
+  // torrent was found and removed.
+  bool remove_torrent(::rust::Str infohash_hex);
+
+  // Every torrent currently in the session, as 40-char lowercase hex infohashes.
+  ::rust::Vec<::rust::String> infohashes() const;
 
   // Drains all pending alert messages.
   ::rust::Vec<::rust::String> pop_alerts() const;

@@ -12,9 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 cxx = { version = "1", features = ["std"] }
+quick-xml = "0.42"
+# Reuse the system OpenSSL that libtorrent already links, instead of pulling in
+# a bundled rustls/ring stack: keeps the binary small and adds no new runtime
+# library (libssl/libcrypto are required by libtorrent anyway).
+native-tls = "0.2"
+ureq = { version = "2.12", default-features = false, features = ["native-tls", "gzip"] }
 
 [build-dependencies]
 cxx-build = "1"
 
 [lints.clippy]
 all = "warn"
+
+[profile.release]
+strip = true

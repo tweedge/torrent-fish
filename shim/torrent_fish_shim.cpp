@@ -10,6 +10,7 @@
 #include <libtorrent/version.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -18,6 +19,28 @@
 namespace torrentfish {
 
 namespace lt = libtorrent;
+
+// Best-available info hash as 40 lowercase hex characters. v1 torrents use
+// their SHA-1 hash; v2-only torrents use the first 20 bytes of the SHA-256
+// hash, matching how magnet links carry a truncated v2 btih.
+static std::string info_hash_hex(lt::info_hash_t const& ih) {
+  static const char* digits = "0123456789abcdef";
+  std::string out(40, '0');
+  char const* raw = nullptr;
+  if (ih.has_v1()) {
+    raw = ih.v1.data();
+  } else if (ih.has_v2()) {
+    raw = ih.v2.data();
+  } else {
+    return out;
+  }
+  for (int i = 0; i < 20; ++i) {
+    auto byte = static_cast<unsigned char>(raw[i]);
+    out[static_cast<std::size_t>(i) * 2] = digits[byte >> 4];
+    out[static_cast<std::size_t>(i) * 2 + 1] = digits[byte & 0x0f];
+  }
+  return out;
+}
 
 struct Session::Impl {
   lt::session session;
@@ -73,8 +96,22 @@ Session::Session(rust::Str user_agent, rust::Str listen_interfaces,
 
 Session::~Session() = default;
 
-rust::String Session::add_torrent(rust::Str path, rust::Str save_path) {
-  auto ti = std::make_shared<lt::torrent_info>(std::string(path));
+rust::String Session::add_torrent(rust::Slice<const std::uint8_t> data,
+                                  rust::Str save_path) {
+  auto const* buf = reinterpret_cast<char const*>(data.data());
+  auto ti = std::make_shared<lt::torrent_info>(buf, static_cast<int>(data.size()));
+
+  lt::info_hash_t const info_hashes = ti->info_hashes();
+  std::string const infohash = info_hash_hex(info_hashes);
+
+  // Duplicate detection: if the session already serves this torrent, report it
+  // as present rather than relying on libtorrent's duplicate behavior.
+  lt::torrent_handle existing =
+      info_hashes.has_v1() ? impl_->session.find_torrent(info_hashes.v1)
+                           : lt::torrent_handle{};
+  if (existing.is_valid()) {
+    return rust::String("present\t" + infohash + "\t" + existing.status().name);
+  }
 
   lt::add_torrent_params atp;
   atp.ti = ti;
@@ -94,7 +131,38 @@ rust::String Session::add_torrent(rust::Str path, rust::Str save_path) {
   handle.resume();
 
   impl_->has_torrent = true;
-  return rust::String(ti->name());
+  return rust::String("added\t" + infohash + "\t" + ti->name());
+}
+
+bool Session::remove_torrent(rust::Str infohash_hex) {
+  std::string const target(infohash_hex);
+  if (target.size() != 40) {
+    return false;
+  }
+  // match on the same best-available hash used when adding, so v2-only
+  // torrents are handled too (find_torrent only accepts a v1 SHA-1 hash).
+  for (lt::torrent_handle const& h : impl_->session.get_torrents()) {
+    if (!h.is_valid()) {
+      continue;
+    }
+    if (info_hash_hex(h.info_hashes()) == target) {
+      // No delete_files: torrent-fish never stores payload, and removing the
+      // handle should never touch user data.
+      impl_->session.remove_torrent(h);
+      return true;
+    }
+  }
+  return false;
+}
+
+rust::Vec<rust::String> Session::infohashes() const {
+  rust::Vec<rust::String> out;
+  for (lt::torrent_handle const& h : impl_->session.get_torrents()) {
+    if (h.is_valid()) {
+      out.push_back(rust::String(info_hash_hex(h.info_hashes())));
+    }
+  }
+  return out;
 }
 
 rust::Vec<rust::String> Session::pop_alerts() const {

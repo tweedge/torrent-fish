@@ -5,12 +5,14 @@
 // discovery, port/rate conversion, proxy parsing, skip-on-error) is in `cli` so
 // it can be unit-tested without a live session.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 mod bridge;
 mod cli;
+mod rss;
 
 use bridge::ffi;
 use cli::{Options, ParseResult};
@@ -124,62 +126,235 @@ fn main() -> ExitCode {
 fn run(opts: Options) -> ExitCode {
     let mut session = new_session(&opts);
 
-    let torrent_files = find_files(&opts.load_path);
-    if torrent_files.is_empty() {
-        println!("[torrent-fish] No files found. Quitting ...");
-        return ExitCode::from(1);
-    }
-
-    let mut added = 0usize;
+    // --- Local torrents: loaded once, always served, never removed. ---
+    // Scan --load-path only when it was given explicitly, or when no feeds are
+    // configured (preserving the container's default /opt behavior). With
+    // --rss only, we don't touch the default /opt mount.
+    let scan_local = opts.load_path_explicit || opts.rss_urls.is_empty();
+    let torrent_files = if scan_local {
+        find_files(&opts.load_path)
+    } else {
+        Vec::new()
+    };
+    let mut local_hashes: HashSet<String> = HashSet::new();
+    let mut local_loaded = 0usize;
     for torrent_file in &torrent_files {
-        println!("[torrent-fish] Adding {torrent_file}");
-        match session.pin_mut().add_torrent(torrent_file, &opts.save_path) {
-            Ok(_name) => added += 1,
+        let bytes = match std::fs::read(torrent_file) {
+            Ok(b) => b,
+            Err(err) => {
+                println!("[torrent-fish] Skipping {torrent_file}: {err}");
+                continue;
+            }
+        };
+        match add_torrent_bytes(&mut session, &bytes, &opts.save_path) {
+            Ok((_, infohash, name)) => {
+                println!("[torrent-fish] Serving local torrent \"{name}\" ({infohash})");
+                local_hashes.insert(infohash);
+                local_loaded += 1;
+            }
             Err(err) => println!("[torrent-fish] Skipping {torrent_file}: {err}"),
         }
     }
 
-    if added < 1 {
-        println!("[torrent-fish] No valid torrents found. Quitting ...");
+    if local_loaded == 0 && opts.rss_urls.is_empty() {
+        if torrent_files.is_empty() {
+            println!("[torrent-fish] No files found and no --rss feeds given. Quitting ...");
+        } else {
+            println!(
+                "[torrent-fish] No valid torrents found and no --rss feeds given. Quitting ..."
+            );
+        }
         return ExitCode::from(1);
     }
+
+    let mut store = rss::FeedStore::new(&opts.rss_urls);
+    let timeout = Duration::from_secs(opts.rss_timeout.max(1));
+
+    // First refresh happens immediately so feeds are served at startup.
+    refresh_all(&mut session, &opts, &mut store, &local_hashes, timeout);
 
     // Test/diagnostic mode: after a soak period, print accounting and exit so
     // integration tests can assert that metadata is served while no torrent
     // data is downloaded. Never enabled in normal operation.
     if std::env::var("TF_METRICS").is_ok() {
-        let secs: u64 = std::env::var("TF_METRICS_SECS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3);
-        std::thread::sleep(Duration::from_secs(secs));
-        for message in session.pop_alerts() {
-            println!("[libtorrent] {message}");
-        }
-        println!("METRIC serve={}", session.listen_port());
-        println!("METRIC has_metadata={}", u8::from(session.has_metadata()));
-        println!("METRIC upload_mode={}", u8::from(session.upload_mode()));
-        println!("METRIC auto_managed={}", u8::from(session.auto_managed()));
-        println!("METRIC paused={}", u8::from(session.paused()));
-        println!("METRIC total_wanted={}", session.total_wanted());
-        println!("METRIC total_download={}", session.total_download());
-        println!(
-            "METRIC total_payload_download={}",
-            session.total_payload_download()
-        );
-        println!("METRIC total_upload={}", session.total_upload());
-        println!("METRIC num_pieces={}", session.num_pieces());
-        println!("METRICS_END");
+        metrics_and_exit(&mut session);
         return ExitCode::SUCCESS;
     }
 
-    // Drain alerts, matching the Python loop's output.
+    // Steady state: drain alerts and refresh feeds on the configured interval.
+    let interval = opts.refresh_interval;
+    let mut since_refresh = Duration::ZERO;
+    let tick = Duration::from_millis(100);
     loop {
         for message in session.pop_alerts() {
             println!("[libtorrent] {message}");
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if interval > 0 && !opts.rss_urls.is_empty() {
+            since_refresh += tick;
+            if since_refresh >= Duration::from_secs(interval) {
+                since_refresh = Duration::ZERO;
+                refresh_all(&mut session, &opts, &mut store, &local_hashes, timeout);
+            }
+        }
+        std::thread::sleep(tick);
     }
+}
+
+/// Add already-loaded bencoded torrent bytes. Returns (added?, infohash, name).
+fn add_torrent_bytes(
+    session: &mut cxx::UniquePtr<ffi::Session>,
+    bytes: &[u8],
+    save_path: &str,
+) -> Result<(bool, String, String), String> {
+    let status = session
+        .pin_mut()
+        .add_torrent(bytes, save_path)
+        .map_err(|e| e.to_string())?;
+    let mut parts = status.splitn(3, '\t');
+    let kind = parts.next().unwrap_or("");
+    let infohash = parts.next().unwrap_or("").to_string();
+    let name = parts.next().unwrap_or("").to_string();
+    Ok((kind == "added", infohash, name))
+}
+
+/// Fetch every feed once and reconcile the session: add newly advertised
+/// torrents, keep ones whose refresh failed, and drop ones no feed wants.
+fn refresh_all(
+    session: &mut cxx::UniquePtr<ffi::Session>,
+    opts: &Options,
+    store: &mut rss::FeedStore,
+    local_hashes: &HashSet<String>,
+    timeout: Duration,
+) {
+    for feed_url in store.feed_urls() {
+        refresh_feed(session, opts, store, &feed_url, timeout);
+    }
+    // Remove torrents that no feed advertises anymore (local ones stay).
+    let desired = store.desired();
+    let served: Vec<String> = session.infohashes().into_iter().collect();
+    for infohash in remove_candidates(&served, &desired, local_hashes) {
+        if session.pin_mut().remove_torrent(&infohash) {
+            println!("[torrent-fish] Removed torrent {infohash} (no longer in any feed)");
+        }
+    }
+}
+
+fn refresh_feed(
+    session: &mut cxx::UniquePtr<ffi::Session>,
+    opts: &Options,
+    store: &mut rss::FeedStore,
+    feed_url: &str,
+    timeout: Duration,
+) {
+    let items = match rss::load_feed(feed_url, timeout, opts.proxy_url().as_deref()) {
+        Ok(items) => items,
+        Err(err) => {
+            println!(
+                "[torrent-fish] Feed {feed_url} refresh failed ({err}); keeping existing torrents"
+            );
+            return;
+        }
+    };
+
+    let old = store.known(feed_url);
+    let served: HashSet<String> = session.infohashes().into_iter().collect();
+    let mut known: std::collections::BTreeMap<String, (String, String)> =
+        std::collections::BTreeMap::new();
+    let mut added = 0usize;
+    let mut failed = 0usize;
+
+    for item in &items {
+        // Skip re-downloading a torrent we already serve for this feed.
+        if let Some((infohash, _)) = old.get(&item.torrent_url) {
+            if served.contains(infohash) {
+                known.insert(item.torrent_url.clone(), old[&item.torrent_url].clone());
+                continue;
+            }
+        }
+        let bytes = match rss::fetch(&item.torrent_url, timeout, opts.proxy_url().as_deref()) {
+            Ok(b) => b,
+            Err(err) => {
+                println!(
+                    "[torrent-fish] Feed {feed_url}: could not fetch \"{}\" ({err})",
+                    item.title
+                );
+                // Preserve a previously-served torrent through transient errors.
+                if let Some(prev) = old.get(&item.torrent_url) {
+                    known.insert(item.torrent_url.clone(), prev.clone());
+                }
+                failed += 1;
+                continue;
+            }
+        };
+        match add_torrent_bytes(session, &bytes, &opts.save_path) {
+            Ok((is_new, infohash, _name)) => {
+                if is_new {
+                    println!(
+                        "[torrent-fish] Added \"{}\" ({infohash}) from {feed_url}",
+                        item.title
+                    );
+                    added += 1;
+                }
+                known.insert(item.torrent_url.clone(), (infohash, item.title.clone()));
+            }
+            Err(err) => {
+                println!(
+                    "[torrent-fish] Feed {feed_url}: invalid torrent for \"{}\" ({err})",
+                    item.title
+                );
+                if let Some(prev) = old.get(&item.torrent_url) {
+                    known.insert(item.torrent_url.clone(), prev.clone());
+                }
+                failed += 1;
+            }
+        }
+    }
+
+    store.replace(feed_url, known);
+    if added > 0 || failed > 0 {
+        println!(
+            "[torrent-fish] Feed {feed_url}: {} torrent(s) advertised, {added} added, {failed} failed",
+            items.len()
+        );
+    }
+}
+
+/// Torrents to remove: served but neither desired by any feed nor local.
+fn remove_candidates(
+    served: &[String],
+    desired: &std::collections::BTreeSet<String>,
+    local: &HashSet<String>,
+) -> Vec<String> {
+    served
+        .iter()
+        .filter(|h| !desired.contains(*h) && !local.contains(*h))
+        .cloned()
+        .collect()
+}
+
+fn metrics_and_exit(session: &mut cxx::UniquePtr<ffi::Session>) {
+    let secs: u64 = std::env::var("TF_METRICS_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    std::thread::sleep(Duration::from_secs(secs));
+    for message in session.pop_alerts() {
+        println!("[libtorrent] {message}");
+    }
+    println!("METRIC serve={}", session.listen_port());
+    println!("METRIC has_metadata={}", u8::from(session.has_metadata()));
+    println!("METRIC upload_mode={}", u8::from(session.upload_mode()));
+    println!("METRIC auto_managed={}", u8::from(session.auto_managed()));
+    println!("METRIC paused={}", u8::from(session.paused()));
+    println!("METRIC total_wanted={}", session.total_wanted());
+    println!("METRIC total_download={}", session.total_download());
+    println!(
+        "METRIC total_payload_download={}",
+        session.total_payload_download()
+    );
+    println!("METRIC total_upload={}", session.total_upload());
+    println!("METRIC num_pieces={}", session.num_pieces());
+    println!("METRICS_END");
 }
 
 #[cfg(test)]
@@ -212,6 +387,20 @@ mod tests {
     #[test]
     fn missing_directory_is_empty() {
         assert!(find_files("/definitely/does/not/exist/xyz").is_empty());
+    }
+
+    #[test]
+    fn removal_keeps_local_and_desired() {
+        use std::collections::BTreeSet;
+        let served = vec![
+            "feed_a".to_string(),
+            "local_b".to_string(),
+            "gone".to_string(),
+        ];
+        let desired = BTreeSet::from(["feed_a".to_string()]);
+        let local = HashSet::from(["local_b".to_string()]);
+        let remove = remove_candidates(&served, &desired, &local);
+        assert_eq!(remove, vec!["gone".to_string()]);
     }
 
     fn tempdir() -> std::path::PathBuf {

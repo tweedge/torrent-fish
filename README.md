@@ -76,39 +76,82 @@ or, using the published container:
 % docker run --rm -p 6881:6881 -v /path/to/torrents:/opt -it tweedge/torrent-fish:latest
 ```
 
-However, the current list of available options is available with the --help flag:
+You can serve torrents from either a **local directory** of `.torrent` files, from one or more **RSS/Atom feeds**, or both. Feed torrents are downloaded and served by torrent-fish (they always resolve, since the metadata is held in memory), and re-read periodically so the served set tracks the feed.
+
+```
+# Local torrents only (the default container behavior)
+% torrent-fish --load-path /srv/torrents
+
+# An RSS feed only, refreshed every 15 minutes
+% torrent-fish --rss https://example.com/mirror.xml --rss-refresh 900
+
+# Both: a local directory plus two feeds
+% torrent-fish -l /srv/torrents \
+    --rss https://example.com/a.xml --rss https://example.com/b.xml
+```
+
+RSS behavior in detail:
+
+* Feeds are read once at startup, then every `--rss-refresh` seconds (default 1 hour; `0` fetches once). Each `<item>`/`<entry>` with a `.torrent` enclosure (or `type="application/x-bittorrent"`) is downloaded and served.
+* If a feed refresh **fails** (HTTP error, timeout, invalid XML, etc.), that feed's previously-served torrents are kept as-is - a transient outage never drops torrents you are already serving. Local torrents are always kept regardless of feeds.
+* If a refresh **succeeds**, torrents the feed no longer advertises are removed from the session (local torrents are never removed). Torrents advertised by any other feed are kept.
+* Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
+
+The full option list is available with `--help`, grouped into sources, serving options, rate limits, and other:
 
 ```
 % torrent-fish --help
 Usage: torrent-fish [options]
 
-Options:
-  -h, --help            show this help message and exit
-  -p PORT, --port=PORT  set listening port
-  -i LISTEN_INTERFACE, --listen-interface=LISTEN_INTERFACE
-                        set interface for incoming connections
-  -o OUTGOING_INTERFACE, --outgoing-interface=OUTGOING_INTERFACE
-                        set interface for outgoing connections
-  -d MAX_DOWNLOAD_RATE, --max-download-rate=MAX_DOWNLOAD_RATE
-                        the maximum download rate given in kB/s. 0 means
-                        infinite.
-  -u MAX_UPLOAD_RATE, --max-upload-rate=MAX_UPLOAD_RATE
-                        the maximum upload rate given in kB/s. 0 means
-                        infinite.
-  -c CONNECTIONS_LIMIT, --connections_limit=CONNECTIONS_LIMIT
-                        the global limit on the number of connections opened.
-  -l LOAD_PATH, --load-path=LOAD_PATH
-                        the path to load torrent files from.
-  -s SAVE_PATH, --save-path=SAVE_PATH
-                        must be a valid folder BUT won't be used to download
-                        anything.
-  -r PROXY_HOST, --proxy-host=PROXY_HOST
-                        sets HTTP proxy host and port (separated by ':')
+A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
+
+SOURCES (provide at least one of --load-path / --rss):
+  -l, --load-path=PATH      Directory of local .torrent files to serve.
+                            Default: /opt (the container's mount point).
+  -f, --rss=URL             RSS/Atom feed to read .torrent files from. May be
+                            repeated for multiple feeds. Feed torrents are
+                            downloaded and served, and refreshed periodically.
+  --rss-refresh=SECONDS     How often to re-read feeds. 0 fetches once at
+                            startup. Default: 3600 (1 hour).
+  --rss-timeout=SECONDS     Per-request HTTP timeout for feeds and torrents.
+                            Default: 30.
+
+SERVING (all optional):
+  -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
+                            downloaded into it. Default: /opt.
+  -p, --port=PORT           Listening port. Default: 6881.
+  -i, --listen-interface=IFACE
+                            Interface for incoming connections. Default: 0.0.0.0.
+  -o, --outgoing-interface=IFACE
+                            Interface for outgoing connections.
+  --connections-limit=N     Global limit on open connections. Default: 800.
+
+RATE LIMITS (optional; 0 means unlimited):
+  -d, --max-download-rate=KB/S
+                            Maximum download rate in kB/s (metadata fetch only).
+  -u, --max-upload-rate=KB/S
+                            Maximum upload rate in kB/s (metadata serving).
+
+OTHER (optional):
+  -r, --proxy-host=HOST[:PORT]
+                            Route HTTP through a proxy. Default port: 8080.
+  -h, --help                Show this help and exit.
+
+Examples:
+  # Serve local torrents only
+  torrent-fish --load-path /srv/torrents
+
+  # Serve an RSS feed only, refreshing every 15 minutes
+  torrent-fish --rss https://example.com/mirror.xml --rss-refresh 900
+
+  # Serve local torrents and two feeds together
+  torrent-fish -l /srv/torrents \
+    --rss https://example.com/a.xml --rss https://example.com/b.xml
 ```
 
 #### Efficiency
 
-torrent-fish is written in Rust. The release binary is roughly half a megabyte and, because the Rust standard library is statically linked, it has almost no runtime dependencies of its own (libtorrent and the C++ runtime are the only shared libraries). The `Dockerfile` produces a [distroless](https://github.com/GoogleContainerTools/distroless) image as a non-root user, so the runtime image contains only the binary and the libtorrent/C++ runtime it needs - no shell, package manager, or build toolchain. Distroless images keep the image small, give attackers far fewer tools to work with if they get in, and cut the noise from dependency scanners down to just what your application actually uses - see [this write-up on converting Python apps to distroless](https://chris.partridge.tech/2024/distroless-python-in-minutes/) for the details and tradeoffs. The distroless image is roughly 16 MB with 11 packages when built, and idles at a few MB of RAM.
+torrent-fish is written in Rust. The release binary is roughly a megabyte and, because the Rust standard library is statically linked, it has almost no runtime dependencies of its own (libtorrent and the C++ runtime are the only shared libraries; RSS support reuses the OpenSSL that libtorrent already links rather than bundling its own TLS stack). The `Dockerfile` produces a [distroless](https://github.com/GoogleContainerTools/distroless) image as a non-root user, so the runtime image contains only the binary and the libtorrent/C++ runtime it needs - no shell, package manager, or build toolchain. Distroless images keep the image small, give attackers far fewer tools to work with if they get in, and cut the noise from dependency scanners down to just what your application actually uses - see [this write-up on converting Python apps to distroless](https://chris.partridge.tech/2024/distroless-python-in-minutes/) for the details and tradeoffs. The distroless image is roughly 16 MB with 11 packages when built, and idles at a few MB of RAM.
 
 `ci.yml` builds and tests the binary and proves the core invariant end-to-end (a magnet-only peer receives metadata while the peer downloads **zero payload bytes**). The test uses a real, vendored Big Buck Bunny torrent and the binary's own `--probe-metadata` mode as the peer, so it needs no Python or external torrent client. `docker.yml` builds the container image, verifies the same serve/no-payload behavior inside the container, and emits a security **SBOM** for the shipped image. When run in a [Firecracker microVM](https://firecracker-microvm.github.io/) on [Fly](https://fly.io/), the entire torrent-fish instance consumes only a few MB of RAM and several KB/s of bandwidth. This fits easily into Fly's smallest current offering - 1 core, 256MB RAM - *and* customers currently get three of those instances free-forever (as of May 2022).
 
@@ -123,3 +166,5 @@ torrent-fish is written in Rust. The release binary is roughly half a megabyte a
 It should be possible to accomplish the desired results by using *either* setting the piece priorities *or* mucking about with the flags for each torrent, but I occasionally ran into issues where libtorrent would begin to request pieces (BitTorrent is supposed to download missing/corrupt pieces, after all!) and doing both doesn't seem to cause any problems.
 
 This project started life as a Python script (a fork of François M.'s [retrieve.py](https://gist.github.com/francoism90/4db9efa5af546d831ca47208e58f3364), due to his clean usage of libtorrent's bindings) and was later ported to Rust for a smaller runtime footprint and memory use while keeping the same behavior. Rust was chosen over a pure-Rust BitTorrent implementation (e.g. rqbit) specifically to keep libtorrent's maturity and stability. The existing Rust libtorrent binding crates were either abandoned or missing the APIs torrent-fish needs (loading a `.torrent` file, per-piece priorities, and the upload/auto-manage flags), so the CXX bridge here exposes exactly that small surface.
+
+For RSS feeds, torrents are downloaded as raw `.torrent` bytes, parsed and de-duplicated by info-hash inside the shim (`add_torrent` reports `added` vs `present`), and a small scheduler re-reads each feed on its interval. The feed parser (`src/rss.rs`) understands both RSS 2.0 and Atom, resolves relative enclosure URLs against the feed URL, and treats a failed refresh as "keep what we have" so transient errors never drop torrents that are already being served.
