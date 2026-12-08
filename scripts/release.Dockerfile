@@ -17,7 +17,7 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libtorrent-rasterbar-dev libboost-system-dev libssl-dev \
-      pkg-config build-essential cmake curl ca-certificates git \
+      pkg-config build-essential cmake curl ca-certificates git file \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \

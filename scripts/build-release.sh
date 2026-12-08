@@ -23,6 +23,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT_DIR="${OUT_DIR:-dist}"
+# Refuse dangerous output dirs: we clear it before writing, so a stray OUT_DIR=.
+# or OUT_DIR=/ would wipe the checkout or the host.
+case "$OUT_DIR" in
+  / | . | .. | */../* | ../* | */.. ) echo "refusing unsafe OUT_DIR '$OUT_DIR'" >&2; exit 1 ;;
+esac
 # Clean the output dir but do not remove it: it is often a bind mount (CI, docker).
 rm -rf "${OUT_DIR:?}"/* 2>/dev/null || true
 mkdir -p "$OUT_DIR"
@@ -39,6 +44,22 @@ ARCH="${1:-$default_arch}"
 
 echo "building torrent-fish ${VERSION} for linux/${ARCH}..."
 cargo build --release --locked --bin torrent-fish
+
+# The [arch] argument only names the tarball; make sure the binary really is
+# that architecture (catches cross-build/environment mistakes).
+case "$ARCH" in
+  amd64) want_machine="x86-64" ;;
+  arm64) want_machine="aarch64" ;;
+  *) echo "unsupported arch '$ARCH' (need amd64 or arm64)" >&2; exit 1 ;;
+esac
+if command -v file >/dev/null 2>&1; then
+  got_machine="$(file -b target/release/torrent-fish | grep -oE 'x86-64|aarch64' | head -1)"
+  [ "$got_machine" = "$want_machine" ] \
+    || { echo "binary arch '$got_machine' does not match requested '$want_machine'" >&2; exit 1; }
+  echo "ok: binary arch is ${got_machine}"
+else
+  echo "note: 'file' not found; skipping binary arch verification" >&2
+fi
 
 name="torrent-fish-${VERSION}-linux-${ARCH}"
 stage="$(mktemp -d)"

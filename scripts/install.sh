@@ -77,11 +77,15 @@ curl -fsSL "$url" -o "${tmpdir}/${asset}" \
 if curl -fsSL "https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS" \
      -o "${tmpdir}/SHA256SUMS" 2>/dev/null; then
   if command -v sha256sum >/dev/null 2>&1; then
-    expected="$(awk -v a="${asset}" '$2==a {print $1}' "${tmpdir}/SHA256SUMS")"
+    # SHA256SUMS entries are conventionally "./name"; strip any leading ./ on
+    # both sides so the match is not silently skipped.
+    expected="$(awk -v a="${asset}" '{n=$2; sub(/^\.\//,"",n); if(n==a){print $1; exit}}' "${tmpdir}/SHA256SUMS")"
     if [ -n "$expected" ]; then
       actual="$(sha256sum "${tmpdir}/${asset}" | awk '{print $1}')"
       [ "$expected" = "$actual" ] || die "checksum mismatch for ${asset}"
       say "checksum ok"
+    else
+      say "note: ${asset} not listed in SHA256SUMS; skipping checksum check"
     fi
   fi
 fi
@@ -110,6 +114,25 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
   TORRENTS_DIR="${TORRENTS_DIR:-${HOME}/torrents}"
   PORT="${PORT:-6881}"
   mkdir -p "$TORRENTS_DIR"
+
+  # torrent-fish exits non-zero when there is nothing to serve (no local
+  # torrents and no feeds), and Restart=always would then crash-loop forever.
+  # Refuse to install a service that is guaranteed to do that.
+  if [ -z "${RSS:-}" ] && [ -z "$(find "$TORRENTS_DIR" -maxdepth 1 -name '*.torrent' -print -quit 2>/dev/null)" ]; then
+    die "refusing to install a service: ${TORRENTS_DIR} has no .torrent files and RSS is unset.
+       Put .torrent files in ${TORRENTS_DIR}, or pass RSS=<feed-url>.
+       (Without sources torrent-fish exits 1 and the unit would restart-loop.)"
+  fi
+
+  # Spaces or '%' in any interpolated path would corrupt the unit (systemd
+  # specifier expansion). Fail early with a clear message instead.
+  for v in "$BIN_DIR" "$TORRENTS_DIR" "${SAVE_PATH:-}" "${RSS:-}"; do
+    case "$v" in
+      *' '*) die "paths with spaces are not supported by the generated unit (got: '$v'); set PREFIX/TORRENTS_DIR without spaces" ;;
+      *%*) die "values containing '%' are not supported by the generated unit (got: '$v')" ;;
+    esac
+  done
+
   unit_dir="${HOME}/.config/systemd/user"
   mkdir -p "$unit_dir"
 

@@ -102,7 +102,8 @@ RSS behavior in detail:
 
 No Rust toolchain required. Grab the install script, which fetches the latest
 Linux `amd64`/`arm64` release from GitHub, verifies it against the release's
-`SHA256SUMS`, and installs the binary plus the one shared library it needs:
+`SHA256SUMS` when available, and installs the binary plus the one shared library
+it needs:
 
 ```
 % curl -fsSL https://raw.githubusercontent.com/tweedge/torrent-fish/main/scripts/install.sh | sh

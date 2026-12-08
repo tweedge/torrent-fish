@@ -27,7 +27,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+# AF_NETLINK: interface enumeration (libtorrent binds to real interfaces).
+# AF_UNIX: nss/systemd-resolved for hostname + tracker/DHT resolution.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
 # Bound the file descriptors the BitTorrent listener may open.
 LimitNOFILE=8192
 
