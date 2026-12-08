@@ -36,6 +36,10 @@ pub struct Options {
     pub refresh_interval: u64,
     /// Per-request HTTP timeout, seconds.
     pub rss_timeout: u64,
+    /// Allow feeds/torrents to resolve to loopback/private/internal addresses.
+    /// Off by default so untrusted feed contents cannot be used to reach
+    /// internal services (SSRF). Intended for tests and trusted local mirrors.
+    pub rss_allow_private: bool,
 }
 
 impl Default for Options {
@@ -54,6 +58,7 @@ impl Default for Options {
             rss_urls: Vec::new(),
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             rss_timeout: DEFAULT_RSS_TIMEOUT,
+            rss_allow_private: false,
         }
     }
 }
@@ -190,6 +195,10 @@ SOURCES (provide at least one of --load-path / --rss):
                             startup. Default: 3600 (1 hour).
   --rss-timeout=SECONDS     Per-request HTTP timeout for feeds and torrents.
                             Default: 30.
+  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
+                            or internal addresses. Off by default: feed contents
+                            are untrusted, so internal targets are refused (SSRF
+                            protection). Enable only for trusted local mirrors.
 
 SERVING (all optional):
   -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
@@ -312,6 +321,7 @@ where
                 let v = take("--rss-timeout")?;
                 opts.rss_timeout = parse_u64_lenient(&v)?;
             }
+            "--rss-allow-private" => opts.rss_allow_private = true,
             "-r" | "--proxy-host" => {
                 let v = take("--proxy-host")?;
                 opts.proxy = parse_proxy_host(&v);
@@ -402,6 +412,13 @@ mod tests {
         assert!(o.rss_urls.is_empty());
         assert_eq!(o.refresh_interval, DEFAULT_REFRESH_INTERVAL);
         assert_eq!(o.rss_timeout, DEFAULT_RSS_TIMEOUT);
+        assert!(!o.rss_allow_private);
+    }
+
+    #[test]
+    fn rss_allow_private_flag() {
+        assert!(run(&["--rss-allow-private"]).rss_allow_private);
+        assert!(!run(&[]).rss_allow_private);
     }
 
     #[test]

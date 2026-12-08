@@ -204,6 +204,7 @@ fn serves_feed_torrent_with_no_payload() {
         .arg(port.to_string())
         .arg("--rss")
         .arg(server.feed_url())
+        .arg("--rss-allow-private")
         .arg("--rss-refresh")
         .arg("0")
         .env("TF_METRICS", "1")
@@ -261,6 +262,7 @@ fn survives_failed_feed_refresh() {
         .arg(port.to_string())
         .arg("--rss")
         .arg(server.feed_url())
+        .arg("--rss-allow-private")
         .arg("--rss-refresh")
         .arg("1")
         .stdout(Stdio::null())
@@ -316,6 +318,7 @@ fn periodic_refresh_discovers_new_torrent() {
         .arg(port.to_string())
         .arg("--rss")
         .arg(server.feed_url())
+        .arg("--rss-allow-private")
         .arg("--rss-refresh")
         .arg("1")
         .stdout(Stdio::null())
@@ -363,6 +366,7 @@ fn removes_torrent_dropped_from_feed() {
         .arg(port.to_string())
         .arg("--rss")
         .arg(server.feed_url())
+        .arg("--rss-allow-private")
         .arg("--rss-refresh")
         .arg("1")
         .stdout(Stdio::null())
@@ -390,6 +394,43 @@ fn removes_torrent_dropped_from_feed() {
 }
 
 #[test]
+fn blocks_loopback_feed_without_allow_private() {
+    // The feed server is on 127.0.0.1. Without --rss-allow-private the SSRF
+    // guard must refuse to connect, the process must stay up, and nothing is
+    // served. This proves untrusted feeds cannot steer us at internal services.
+    let dir = tempdir("ssrf");
+    let save = dir.join("save");
+    std::fs::create_dir_all(&save).unwrap();
+
+    let server = Server::start(feed_with("/torrent"));
+    let port = 17866u16;
+    let mut child = Command::new(bin())
+        .arg("-s")
+        .arg(&save)
+        .arg("-p")
+        .arg(port.to_string())
+        .arg("--rss")
+        .arg(server.feed_url())
+        .arg("--rss-refresh")
+        .arg("0")
+        .env("TF_METRICS", "1")
+        .env("TF_METRICS_SECS", "2")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn torrent-fish");
+
+    let metrics = read_metrics(&mut child).expect("metrics output");
+    let status = child.wait().unwrap();
+    assert!(status.success(), "process exited unsuccessfully");
+    assert!(
+        !metrics.has_metadata,
+        "a loopback feed should not have been fetched without --rss-allow-private"
+    );
+    assert_eq!(server.hits(), 0, "SSRF guard did not block loopback fetch");
+}
+
+#[test]
 fn ignores_invalid_feed_without_quitting() {
     // A feed that is never valid: the process must stay up (not exit non-zero
     // on its own) and produce metrics normally.
@@ -406,6 +447,7 @@ fn ignores_invalid_feed_without_quitting() {
         .arg(port.to_string())
         .arg("--rss")
         .arg(server.feed_url())
+        .arg("--rss-allow-private")
         .arg("--rss-refresh")
         .arg("0")
         .env("TF_METRICS", "1")

@@ -98,6 +98,12 @@ Session::~Session() = default;
 
 rust::String Session::add_torrent(rust::Slice<const std::uint8_t> data,
                                   rust::Str save_path) {
+  // Reject empty input (no buffer to parse) and anything that would overflow the
+  // int length libtorrent expects. Remote torrents are already size-capped in
+  // Rust, but local files are not, so this is the last line of defense.
+  if (data.empty() || data.size() > static_cast<std::size_t>(INT32_MAX)) {
+    throw std::runtime_error("torrent data empty or too large");
+  }
   auto const* buf = reinterpret_cast<char const*>(data.data());
   auto ti = std::make_shared<lt::torrent_info>(buf, static_cast<int>(data.size()));
 
@@ -182,54 +188,41 @@ rust::Vec<rust::String> Session::pop_alerts() const {
 
 std::uint16_t Session::listen_port() const { return impl_->session.listen_port(); }
 
-static const lt::torrent_handle* first_handle(const lt::session& s) {
-  // The vector is short-lived; caller keeps the session alive around use.
-  static thread_local std::vector<lt::torrent_handle> handles;
-  handles = s.get_torrents();
+// Return a snapshot of the first torrent's status, or a defaults value if none.
+// Returning by value (rather than a pointer into a reused static buffer) avoids
+// a dangling-pointer footgun: a later call cannot invalidate an earlier result.
+static lt::torrent_status first_status(const lt::session& s) {
+  auto handles = s.get_torrents();
   if (handles.empty()) {
-    return nullptr;
+    return lt::torrent_status{};
   }
-  return &handles.front();
+  return handles.front().status();
 }
 
 bool Session::upload_mode() const {
-  auto* h = first_handle(impl_->session);
-  return h && bool(h->flags() & lt::torrent_flags::upload_mode);
+  return bool(first_status(impl_->session).flags & lt::torrent_flags::upload_mode);
 }
 bool Session::auto_managed() const {
-  auto* h = first_handle(impl_->session);
-  return h && bool(h->flags() & lt::torrent_flags::auto_managed);
+  return bool(first_status(impl_->session).flags & lt::torrent_flags::auto_managed);
 }
 bool Session::paused() const {
-  auto* h = first_handle(impl_->session);
-  return h && bool(h->flags() & lt::torrent_flags::paused);
+  return bool(first_status(impl_->session).flags & lt::torrent_flags::paused);
 }
-bool Session::has_metadata() const {
-  auto* h = first_handle(impl_->session);
-  return h && h->status().has_metadata;
-}
+bool Session::has_metadata() const { return first_status(impl_->session).has_metadata; }
 std::int64_t Session::total_wanted() const {
-  auto* h = first_handle(impl_->session);
-  return h ? h->status().total_wanted : 0;
+  return first_status(impl_->session).total_wanted;
 }
 std::int64_t Session::total_download() const {
-  auto* h = first_handle(impl_->session);
-  return h ? h->status().total_download : 0;
+  return first_status(impl_->session).total_download;
 }
 std::int64_t Session::total_payload_download() const {
-  auto* h = first_handle(impl_->session);
-  return h ? h->status().total_payload_download : 0;
+  return first_status(impl_->session).total_payload_download;
 }
 std::int64_t Session::total_upload() const {
-  auto* h = first_handle(impl_->session);
-  return h ? h->status().total_upload : 0;
+  return first_status(impl_->session).total_upload;
 }
 std::uint32_t Session::num_pieces() const {
-  auto* h = first_handle(impl_->session);
-  if (!h || !h->torrent_file()) {
-    return 0;
-  }
-  return static_cast<std::uint32_t>(h->torrent_file()->num_pieces());
+  return static_cast<std::uint32_t>(first_status(impl_->session).num_pieces);
 }
 
 std::unique_ptr<Session> new_session(

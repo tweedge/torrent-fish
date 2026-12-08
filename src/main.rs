@@ -246,7 +246,12 @@ fn refresh_feed(
     feed_url: &str,
     timeout: Duration,
 ) {
-    let items = match rss::load_feed(feed_url, timeout, opts.proxy_url().as_deref()) {
+    let items = match rss::load_feed(
+        feed_url,
+        timeout,
+        opts.proxy_url().as_deref(),
+        opts.rss_allow_private,
+    ) {
         Ok(items) => items,
         Err(err) => {
             println!(
@@ -271,7 +276,13 @@ fn refresh_feed(
                 continue;
             }
         }
-        let bytes = match rss::fetch(&item.torrent_url, timeout, opts.proxy_url().as_deref()) {
+        let bytes = match rss::fetch(
+            &item.torrent_url,
+            timeout,
+            opts.proxy_url().as_deref(),
+            rss::MAX_TORRENT_BODY,
+            opts.rss_allow_private,
+        ) {
             Ok(b) => b,
             Err(err) => {
                 println!(
