@@ -5,7 +5,36 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
+
+/// Default maximum bytes we will read from a feed document.
+pub const DEFAULT_MAX_FEED_BODY: u64 = 16 * 1024 * 1024;
+/// Default maximum bytes we will read from a single `.torrent`. Real torrents
+/// are tiny (tens of KB); this is a defensive ceiling, well under the feed cap.
+pub const DEFAULT_MAX_TORRENT_BODY: u64 = 4 * 1024 * 1024;
+/// Default maximum number of torrent items we will act on from a single feed.
+pub const DEFAULT_MAX_ITEMS_PER_FEED: usize = 500;
+
+/// Operator-tunable caps for a feed refresh. The defaults are deliberately
+/// conservative; they can be raised or lowered from the CLI for trusted feeds
+/// or constrained deployments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_feed_bytes: u64,
+    pub max_torrent_bytes: u64,
+    pub max_items: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_feed_bytes: DEFAULT_MAX_FEED_BODY,
+            max_torrent_bytes: DEFAULT_MAX_TORRENT_BODY,
+            max_items: DEFAULT_MAX_ITEMS_PER_FEED,
+        }
+    }
+}
 
 /// One torrent discovered in a feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,10 +43,113 @@ pub struct FeedItem {
     pub torrent_url: String,
 }
 
-/// GET `url`, returning the body on a 2xx response. Bounded by `timeout` and a
-/// 16 MiB body cap so a broken or hostile server cannot hang or exhaust us.
-/// `proxy` is an optional `http://host:port` (or socks) URL.
-pub fn fetch(url: &str, timeout: Duration, proxy: Option<&str>) -> Result<Vec<u8>, String> {
+/// Whether `ip` is in a range we refuse to connect to by default (loopback,
+/// private, link-local, CGNAT, unspecified, multicast, broadcast, and IPv6
+/// equivalents including IPv4-mapped forms). This is the SSRF guard: feed
+/// contents are untrusted, so we must not be steerable at internal services.
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                // 100.64.0.0/10 carrier-grade NAT
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // fc00::/7 unique-local
+                || (s[0] & 0xfe00) == 0xfc00
+                // fe80::/10 link-local
+                || (s[0] & 0xffc0) == 0xfe80
+                // ::ffff:a.b.c.d IPv4-mapped
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| is_blocked_ip(IpAddr::V4(v4)))
+                    .unwrap_or(false)
+                // ::a.b.c.d IPv4-compatible (deprecated but still routable)
+                || (s[0..6] == [0, 0, 0, 0, 0, 0])
+                    && !(s[6] == 0 && s[7] == 0)
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[6] >> 8) as u8,
+                        (s[6] & 0xff) as u8,
+                        (s[7] >> 8) as u8,
+                        (s[7] & 0xff) as u8,
+                    )))
+                // 64:ff9b::/96 NAT64 -> embedded IPv4
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[6] >> 8) as u8,
+                        (s[6] & 0xff) as u8,
+                        (s[7] >> 8) as u8,
+                        (s[7] & 0xff) as u8,
+                    )))
+                // 2002::/16 6to4 -> embedded IPv4 in bits 16..48
+                || (s[0] == 0x2002)
+                    && is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+                        (s[1] >> 8) as u8,
+                        (s[1] & 0xff) as u8,
+                        (s[2] >> 8) as u8,
+                        (s[2] & 0xff) as u8,
+                    )))
+        }
+    }
+}
+
+/// A ureq resolver that refuses to return internal addresses unless explicitly
+/// allowed. Applied per connection, so it also covers every redirect hop (each
+/// hop re-resolves through this resolver). When some resolved addresses are
+/// public we keep only those; if none are, the connection is refused.
+fn guarded_resolver(
+    allow_private: bool,
+) -> impl Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync + 'static {
+    move |netloc: &str| {
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        if allow_private || addrs.is_empty() {
+            return Ok(addrs);
+        }
+        let allowed: Vec<SocketAddr> = addrs
+            .iter()
+            .copied()
+            .filter(|a| !is_blocked_ip(a.ip()))
+            .collect();
+        if allowed.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to connect to private/internal address for {netloc}"),
+            ));
+        }
+        Ok(allowed)
+    }
+}
+
+/// GET `url`, returning the body on a 2xx response. Bounded by `timeout` and
+/// `max_body` bytes so a broken or hostile server cannot hang or exhaust us.
+/// `proxy` is an optional `http://host:port` URL. Unless `allow_private` is set,
+/// connections to internal/loopback addresses are refused (SSRF guard).
+pub fn fetch(
+    url: &str,
+    timeout: Duration,
+    proxy: Option<&str>,
+    max_body: u64,
+    allow_private: bool,
+) -> Result<Vec<u8>, String> {
+    // ureq only speaks HTTP(S); reject anything else up front (e.g. file://).
+    let scheme_ok = url
+        .split_once("://")
+        .map(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    if !scheme_ok {
+        return Err(format!("unsupported URL scheme: {url}"));
+    }
     let mut builder = ureq::AgentBuilder::new()
         .timeout(timeout)
         .user_agent(concat!(
@@ -25,7 +157,8 @@ pub fn fetch(url: &str, timeout: Duration, proxy: Option<&str>) -> Result<Vec<u8
             env!("CARGO_PKG_VERSION"),
             " (https://torrent.fish/)"
         ))
-        .redirects(5);
+        .redirects(5)
+        .resolver(guarded_resolver(allow_private));
     // ureq 2.x does not auto-select native-tls; configure it explicitly so
     // HTTPS works while reusing the system OpenSSL libtorrent already links.
     if let Ok(connector) = native_tls::TlsConnector::new() {
@@ -41,14 +174,26 @@ pub fn fetch(url: &str, timeout: Duration, proxy: Option<&str>) -> Result<Vec<u8
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}"));
     }
-    const MAX_BODY: u64 = 16 * 1024 * 1024;
     let mut body = Vec::new();
     response
         .into_reader()
-        .take(MAX_BODY)
+        .take(max_body)
         .read_to_end(&mut body)
         .map_err(|e| format!("reading body: {e}"))?;
     Ok(body)
+}
+
+/// True if `body` looks like an RSS/Atom/RDF document, detected by an actual
+/// feed root element. Used to avoid treating a stray HTML/XHTML/plaintext 200
+/// response (captive portal, CDN error page, XML error document) as a
+/// valid-but-empty feed and pruning everything. We deliberately do *not* accept a
+/// bare `<?xml` declaration, since an XHTML error page also starts that way.
+fn looks_like_feed(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(64 * 1024)];
+    let lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
+    [b"<rss".as_slice(), b"<feed", b"<rdf:rdf", b"<atom:feed"]
+        .iter()
+        .any(|needle| lower.windows(needle.len()).any(|w| w == *needle))
 }
 
 /// Download and parse a feed, resolving relative torrent URLs against it.
@@ -56,9 +201,14 @@ pub fn load_feed(
     url: &str,
     timeout: Duration,
     proxy: Option<&str>,
+    allow_private: bool,
+    limits: Limits,
 ) -> Result<Vec<FeedItem>, String> {
-    let body = fetch(url, timeout, proxy)?;
-    let mut items = parse_feed(&body)?;
+    let body = fetch(url, timeout, proxy, limits.max_feed_bytes, allow_private)?;
+    if !looks_like_feed(&body) {
+        return Err("response does not look like an RSS/Atom feed".to_string());
+    }
+    let mut items = parse_feed_limited(&body, limits.max_items)?;
     for item in &mut items {
         item.torrent_url = resolve_url(url, &item.torrent_url);
     }
@@ -69,7 +219,15 @@ pub fn load_feed(
 ///
 /// An `<item>`/`<entry>` is a torrent if it has an `<enclosure>`/`<link>` whose
 /// `type` is `application/x-bittorrent` or whose URL ends in `.torrent`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
+    parse_feed_limited(xml, usize::MAX)
+}
+
+/// Like [`parse_feed`], but stops collecting after `max_items` torrents so a
+/// hostile feed cannot force the allocation of an unbounded `Vec<FeedItem>`.
+/// Parsing halts entirely once the cap is hit (no need to read the rest).
+pub fn parse_feed_limited(xml: &[u8], max_items: usize) -> Result<Vec<FeedItem>, String> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -97,7 +255,7 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
                     title.clear();
                     torrent_url = None;
                 } else if in_item && (name == "enclosure" || name == "link") {
-                    if let Some(url) = torrent_url_of(e)? {
+                    if let Some(url) = torrent_url_of(e) {
                         torrent_url = Some(url);
                     }
                 } else if in_item && name == "title" {
@@ -108,7 +266,7 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
                 let name = e.local_name();
                 let name = name.as_ref();
                 if in_item && (name == "enclosure" || name == "link") {
-                    if let Some(url) = torrent_url_of(e)? {
+                    if let Some(url) = torrent_url_of(e) {
                         torrent_url = Some(url);
                     }
                 }
@@ -119,6 +277,11 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
                 let name = name.as_ref();
                 if (name == "item" || name == "entry") && in_item {
                     if let Some(url) = torrent_url.take() {
+                        // Respect the cap before pushing so `max_items == 0`
+                        // yields zero items (not one).
+                        if items.len() >= max_items {
+                            break;
+                        }
                         let title = if title.trim().is_empty() {
                             url.clone()
                         } else {
@@ -146,16 +309,17 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>, String> {
     Ok(items)
 }
 
-/// If this tag is a torrent enclosure/link, return its URL.
-fn torrent_url_of(e: &quick_xml::events::BytesStart<'_>) -> Result<Option<String>, String> {
-    let Some(url) = attr(e, "url")?.or(attr(e, "href")?) else {
-        return Ok(None);
-    };
-    let is_torrent = attr(e, "type")?
+/// If this tag is a torrent enclosure/link, return its URL. Never fails: a
+/// malformed attribute on one item must not abort parsing of the whole feed
+/// (that would silently drop every torrent the feed serves), so a bad enclosure
+/// is simply ignored.
+fn torrent_url_of(e: &quick_xml::events::BytesStart<'_>) -> Option<String> {
+    let url = attr(e, "url").or_else(|| attr(e, "href"))?;
+    let is_torrent = attr(e, "type")
         .map(|t| t.eq_ignore_ascii_case("application/x-bittorrent"))
         .unwrap_or(false)
         || is_torrent_url(&url);
-    Ok(is_torrent.then_some(url))
+    is_torrent.then_some(url)
 }
 
 fn is_torrent_url(url: &str) -> bool {
@@ -165,18 +329,22 @@ fn is_torrent_url(url: &str) -> bool {
         .ends_with(".torrent")
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<String>, String> {
+fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
     for a in e.attributes().with_checks(false) {
-        let a = a.map_err(|err| format!("bad attribute: {err}"))?;
-        if a.key.local_name().as_ref().eq_ignore_ascii_case(name) {
+        // A malformed attribute (e.g. unterminated quote) is skipped rather than
+        // failing the whole feed.
+        let Ok(a) = a else { continue };
+        let key = a.key.local_name();
+        if key.as_ref().eq_ignore_ascii_case(name) {
             // Decode the entities we understand and leave unknown/HTML entities
             // (e.g. &nbsp;) literal, rather than failing the whole feed. This
             // keeps query-string URLs with a stray bad entity working: the valid
             // `&amp;` still becomes `&`, only `&nbsp;` stays escaped.
-            return Ok(Some(unescape_tolerant(&a.value)));
+            let raw: &str = a.value.as_ref();
+            return Some(unescape_tolerant(raw));
         }
     }
-    Ok(None)
+    None
 }
 
 /// Decode XML character references and the five predefined entities, emitting
@@ -281,6 +449,10 @@ fn read_text(
                     break;
                 }
             }
+            // End of input mid-title: stop collecting this title. The outer
+            // parser will see EOF with unclosed tags and return an error, which
+            // the caller treats as a failed refresh (keeping the last good set)
+            // rather than silently serving a partial result.
             Event::Eof => break,
             _ => {}
         }
@@ -472,6 +644,93 @@ mod tests {
         assert_eq!(unescape_tolerant("x&#x41;y"), "xAy");
         assert_eq!(unescape_tolerant("a&nbsp;b"), "a&nbsp;b");
         assert_eq!(unescape_tolerant("bare & ampersand"), "bare & ampersand");
+    }
+
+    #[test]
+    fn malformed_enclosure_does_not_drop_feed() {
+        // A bad attribute value on one item must not abort parsing the rest of
+        // the feed (the reviewer's "one bad item serves nothing" failure mode).
+        let xml = br#"<rss><channel>
+        <item><title>Bad</title>
+          <enclosure url="https://e/a.torrent?q=&bogus" type="application/x-bittorrent"/>
+          <enclosure url="https://e/ok.torrent" type="application/x-bittorrent"/></item>
+        <item><title>Good</title>
+          <enclosure url="https://e/b.torrent" type="application/x-bittorrent"/></item>
+        </channel></rss>"#;
+        let items = parse_feed(xml).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].torrent_url, "https://e/ok.torrent");
+        assert_eq!(items[1].title, "Good");
+    }
+
+    #[test]
+    fn blocked_ip_ranges() {
+        for s in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            // NAT64 / 6to4 / IPv4-compatible encodings of 127.0.0.1 / 10.0.0.1 / 169.254.169.254
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
+            "2002:a00:1::",
+            "::7f00:1",
+            "::a00:1",
+            "::a9fe:a9fe",
+        ] {
+            assert!(is_blocked_ip(s.parse().unwrap()), "{s} should be blocked");
+        }
+        for s in ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700::1111"] {
+            assert!(!is_blocked_ip(s.parse().unwrap()), "{s} should be allowed");
+        }
+    }
+
+    #[test]
+    fn parse_stops_at_item_cap() {
+        // Many items, small cap: we must stop early, not materialize everything.
+        let mut xml = String::from("<rss><channel>");
+        for i in 0..1000 {
+            xml.push_str(&format!(
+                "<item><title>t{i}</title><enclosure url=\"https://e/{i}.torrent\"/></item>"
+            ));
+        }
+        xml.push_str("</channel></rss>");
+        let items = parse_feed_limited(xml.as_bytes(), 5).unwrap();
+        assert_eq!(items.len(), 5);
+        // max_items == 0 must yield zero items (cap checked before push).
+        assert_eq!(parse_feed_limited(xml.as_bytes(), 0).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn looks_like_feed_detects_non_feed() {
+        assert!(looks_like_feed(b"<?xml version=\"1.0\"?><rss>"));
+        assert!(looks_like_feed(b"<feed xmlns=\"...\">"));
+        assert!(looks_like_feed(b"<rdf:RDF>"));
+        // XHTML/XML error pages start with <?xml but are not feeds: must reject
+        // so they cannot parse to zero items and prune everything.
+        assert!(!looks_like_feed(
+            b"<?xml version=\"1.0\"?><html><body>err</body></html>"
+        ));
+        assert!(!looks_like_feed(b"<html><body>maintenance</body></html>"));
+        assert!(!looks_like_feed(b"not xml at all <<<"));
+    }
+
+    #[test]
+    fn resolve_url_rejects_nothing_here_but_fetch_checks_scheme() {
+        // resolve_url preserves an absolute non-http scheme so fetch can reject
+        // it explicitly rather than silently mangling it.
+        assert_eq!(
+            resolve_url("https://e.com/f", "file:///etc/passwd"),
+            "file:///etc/passwd"
+        );
     }
 
     #[test]

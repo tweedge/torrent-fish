@@ -36,6 +36,16 @@ pub struct Options {
     pub refresh_interval: u64,
     /// Per-request HTTP timeout, seconds.
     pub rss_timeout: u64,
+    /// Allow feeds/torrents to resolve to loopback/private/internal addresses.
+    /// Off by default so untrusted feed contents cannot be used to reach
+    /// internal services (SSRF). Intended for tests and trusted local mirrors.
+    pub rss_allow_private: bool,
+    /// Max bytes read from a feed document (defensive cap).
+    pub rss_max_feed_bytes: u64,
+    /// Max bytes read from a single downloaded `.torrent`.
+    pub rss_max_torrent_bytes: u64,
+    /// Max torrent items acted on from a single feed.
+    pub rss_max_items: usize,
 }
 
 impl Default for Options {
@@ -54,6 +64,10 @@ impl Default for Options {
             rss_urls: Vec::new(),
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             rss_timeout: DEFAULT_RSS_TIMEOUT,
+            rss_allow_private: false,
+            rss_max_feed_bytes: crate::rss::DEFAULT_MAX_FEED_BODY,
+            rss_max_torrent_bytes: crate::rss::DEFAULT_MAX_TORRENT_BODY,
+            rss_max_items: crate::rss::DEFAULT_MAX_ITEMS_PER_FEED,
         }
     }
 }
@@ -64,6 +78,15 @@ impl Options {
         self.proxy
             .as_ref()
             .map(|p| format!("{}:{}", p.host, p.port))
+    }
+
+    /// Feed-fetch limits derived from the configured caps.
+    pub fn rss_limits(&self) -> crate::rss::Limits {
+        crate::rss::Limits {
+            max_feed_bytes: self.rss_max_feed_bytes,
+            max_torrent_bytes: self.rss_max_torrent_bytes,
+            max_items: self.rss_max_items,
+        }
     }
 }
 
@@ -180,6 +203,8 @@ Usage: torrent-fish [options]
 
 A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
 
+  -h, --help                Show this help and exit.
+
 SOURCES (provide at least one of --load-path / --rss):
   -l, --load-path=PATH      Directory of local .torrent files to serve.
                             Default: /opt (the container's mount point).
@@ -207,10 +232,24 @@ RATE LIMITS (optional; 0 means unlimited):
   -u, --max-upload-rate=KB/S
                             Maximum upload rate in kB/s (metadata serving).
 
-OTHER (optional):
+ADVANCED (optional; change with care):
   -r, --proxy-host=HOST[:PORT]
                             Route HTTP through a proxy. Default port: 8080.
-  -h, --help                Show this help and exit.
+                            Note: with a proxy set, the proxy address itself is
+                            checked by the SSRF guard.
+
+  RSS safety (defaults are safe; feed contents are untrusted):
+  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
+                            or internal addresses. Off by default: internal
+                            targets are refused (SSRF protection). Enable only for
+                            trusted local mirrors, or when the proxy is loopback
+                            or on a private network.
+  --rss-max-feed-bytes=N    Max bytes read from a feed document.
+                            Default: 16777216 (16 MiB).
+  --rss-max-torrent-bytes=N Max bytes read from a single .torrent.
+                            Default: 4194304 (4 MiB).
+  --rss-max-items=N         Max torrent items acted on from one feed.
+                            Default: 500.
 
 Examples:
   # Serve local torrents only
@@ -312,6 +351,19 @@ where
                 let v = take("--rss-timeout")?;
                 opts.rss_timeout = parse_u64_lenient(&v)?;
             }
+            "--rss-allow-private" => opts.rss_allow_private = true,
+            "--rss-max-feed-bytes" => {
+                let v = take("--rss-max-feed-bytes")?;
+                opts.rss_max_feed_bytes = parse_u64_lenient(&v)?;
+            }
+            "--rss-max-torrent-bytes" => {
+                let v = take("--rss-max-torrent-bytes")?;
+                opts.rss_max_torrent_bytes = parse_u64_lenient(&v)?;
+            }
+            "--rss-max-items" => {
+                let v = take("--rss-max-items")?;
+                opts.rss_max_items = usize::try_from(parse_u64_lenient(&v)?).unwrap_or(usize::MAX);
+            }
             "-r" | "--proxy-host" => {
                 let v = take("--proxy-host")?;
                 opts.proxy = parse_proxy_host(&v);
@@ -402,6 +454,36 @@ mod tests {
         assert!(o.rss_urls.is_empty());
         assert_eq!(o.refresh_interval, DEFAULT_REFRESH_INTERVAL);
         assert_eq!(o.rss_timeout, DEFAULT_RSS_TIMEOUT);
+        assert!(!o.rss_allow_private);
+    }
+
+    #[test]
+    fn rss_allow_private_flag() {
+        assert!(run(&["--rss-allow-private"]).rss_allow_private);
+        assert!(!run(&[]).rss_allow_private);
+    }
+
+    #[test]
+    fn rss_limit_flags_default_and_override() {
+        let d = run(&[]);
+        assert_eq!(d.rss_max_feed_bytes, crate::rss::DEFAULT_MAX_FEED_BODY);
+        assert_eq!(
+            d.rss_max_torrent_bytes,
+            crate::rss::DEFAULT_MAX_TORRENT_BODY
+        );
+        assert_eq!(d.rss_max_items, crate::rss::DEFAULT_MAX_ITEMS_PER_FEED);
+
+        let o = run(&[
+            "--rss-max-feed-bytes",
+            "1024",
+            "--rss-max-torrent-bytes=2048",
+            "--rss-max-items",
+            "7",
+        ]);
+        assert_eq!(o.rss_max_feed_bytes, 1024);
+        assert_eq!(o.rss_max_torrent_bytes, 2048);
+        assert_eq!(o.rss_max_items, 7);
+        assert_eq!(o.rss_limits().max_items, 7);
     }
 
     #[test]

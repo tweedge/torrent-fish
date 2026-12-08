@@ -96,14 +96,17 @@ RSS behavior in detail:
 * If a feed refresh **fails** (HTTP error, timeout, invalid XML, etc.), that feed's previously-served torrents are kept as-is - a transient outage never drops torrents you are already serving. Local torrents are always kept regardless of feeds.
 * If a refresh **succeeds**, torrents the feed no longer advertises are removed from the session (local torrents are never removed). Torrents advertised by any other feed are kept.
 * Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
+* **Safety:** feed contents are untrusted. Fetches are time- and size-bounded by configurable caps (`--rss-max-feed-bytes`, default 16 MiB per feed; `--rss-max-torrent-bytes`, default 4 MiB per `.torrent`; `--rss-max-items`, default 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors. Note that when `--proxy-host` is set, the resolver checks the **proxy** address, so a loopback/private proxy requires `--rss-allow-private` as well (and, because the proxy performs the outbound request, the SSRF guard cannot inspect the ultimate target it reaches).
 
-The full option list is available with `--help`, grouped into sources, serving options, rate limits, and other:
+The full option list is available with `--help`, grouped into sources, serving options, rate limits, and advanced settings:
 
 ```
 % torrent-fish --help
 Usage: torrent-fish [options]
 
 A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
+
+  -h, --help                Show this help and exit.
 
 SOURCES (provide at least one of --load-path / --rss):
   -l, --load-path=PATH      Directory of local .torrent files to serve.
@@ -132,10 +135,24 @@ RATE LIMITS (optional; 0 means unlimited):
   -u, --max-upload-rate=KB/S
                             Maximum upload rate in kB/s (metadata serving).
 
-OTHER (optional):
+ADVANCED (optional; change with care):
   -r, --proxy-host=HOST[:PORT]
                             Route HTTP through a proxy. Default port: 8080.
-  -h, --help                Show this help and exit.
+                            Note: with a proxy set, the proxy address itself is
+                            checked by the SSRF guard.
+
+  RSS safety (defaults are safe; feed contents are untrusted):
+  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
+                            or internal addresses. Off by default: internal
+                            targets are refused (SSRF protection). Enable only for
+                            trusted local mirrors, or when the proxy is loopback
+                            or on a private network.
+  --rss-max-feed-bytes=N    Max bytes read from a feed document.
+                            Default: 16777216 (16 MiB).
+  --rss-max-torrent-bytes=N Max bytes read from a single .torrent.
+                            Default: 4194304 (4 MiB).
+  --rss-max-items=N         Max torrent items acted on from one feed.
+                            Default: 500.
 
 Examples:
   # Serve local torrents only
@@ -167,4 +184,4 @@ It should be possible to accomplish the desired results by using *either* settin
 
 This project started life as a Python script (a fork of François M.'s [retrieve.py](https://gist.github.com/francoism90/4db9efa5af546d831ca47208e58f3364), due to his clean usage of libtorrent's bindings) and was later ported to Rust for a smaller runtime footprint and memory use while keeping the same behavior. Rust was chosen over a pure-Rust BitTorrent implementation (e.g. rqbit) specifically to keep libtorrent's maturity and stability. The existing Rust libtorrent binding crates were either abandoned or missing the APIs torrent-fish needs (loading a `.torrent` file, per-piece priorities, and the upload/auto-manage flags), so the CXX bridge here exposes exactly that small surface.
 
-For RSS feeds, torrents are downloaded as raw `.torrent` bytes, parsed and de-duplicated by info-hash inside the shim (`add_torrent` reports `added` vs `present`), and a small scheduler re-reads each feed on its interval. The feed parser (`src/rss.rs`) understands both RSS 2.0 and Atom, resolves relative enclosure URLs against the feed URL, and treats a failed refresh as "keep what we have" so transient errors never drop torrents that are already being served.
+For RSS feeds, torrents are downloaded as raw `.torrent` bytes, parsed and de-duplicated by info-hash inside the shim (`add_torrent` reports `added` vs `present`), and a small scheduler re-reads each feed on its interval. The feed parser (`src/rss.rs`) understands both RSS 2.0 and Atom, resolves relative enclosure URLs against the feed URL, and treats a failed refresh as "keep what we have" so transient errors never drop torrents that are already being served. Fetching is defensive by default: per-response size caps, a per-feed item cap, scheme and internal-address checks on every hop (including redirects), and a lenient entity decoder so a single malformed item (e.g. a stray `&nbsp;`) can never fail an entire feed.
