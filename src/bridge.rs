@@ -21,7 +21,9 @@ pub mod ffi {
             proxy_port: u16,
         ) -> UniquePtr<Session>;
 
-        fn add_torrent(self: Pin<&mut Session>, path: &str, save_path: &str) -> Result<String>;
+        fn add_torrent(self: Pin<&mut Session>, data: &[u8], save_path: &str) -> Result<String>;
+        fn remove_torrent(self: Pin<&mut Session>, infohash_hex: &str) -> bool;
+        fn infohashes(self: &Session) -> Vec<String>;
         fn pop_alerts(self: &Session) -> Vec<String>;
         fn listen_port(self: &Session) -> u16;
 

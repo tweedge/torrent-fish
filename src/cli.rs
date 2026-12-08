@@ -5,6 +5,11 @@ use std::ffi::OsString;
 
 pub const DEFAULT_PORT: u16 = 6881;
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
+/// Default RSS refresh interval in seconds (1 hour). 0 disables periodic refresh
+/// (the feed is fetched once at startup).
+pub const DEFAULT_REFRESH_INTERVAL: u64 = 3600;
+/// Default per-request HTTP timeout for feeds and torrents in seconds.
+pub const DEFAULT_RSS_TIMEOUT: u64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proxy {
@@ -21,8 +26,16 @@ pub struct Options {
     pub max_upload_rate: i64,
     pub connections_limit: i64,
     pub load_path: String,
+    /// True if the user passed --load-path (vs. the /opt default).
+    pub load_path_explicit: bool,
     pub save_path: String,
     pub proxy: Option<Proxy>,
+    /// RSS feed URLs, in the order given (may be empty).
+    pub rss_urls: Vec<String>,
+    /// Seconds between feed refreshes; 0 means fetch once at startup only.
+    pub refresh_interval: u64,
+    /// Per-request HTTP timeout, seconds.
+    pub rss_timeout: u64,
 }
 
 impl Default for Options {
@@ -35,9 +48,22 @@ impl Default for Options {
             max_upload_rate: -1,
             connections_limit: 800,
             load_path: "/opt".to_string(),
+            load_path_explicit: false,
             save_path: "/opt".to_string(),
             proxy: None,
+            rss_urls: Vec::new(),
+            refresh_interval: DEFAULT_REFRESH_INTERVAL,
+            rss_timeout: DEFAULT_RSS_TIMEOUT,
         }
+    }
+}
+
+impl Options {
+    /// HTTP proxy as a `host:port` string for the RSS/HTTP client, if set.
+    pub fn proxy_url(&self) -> Option<String> {
+        self.proxy
+            .as_ref()
+            .map(|p| format!("{}:{}", p.host, p.port))
     }
 }
 
@@ -102,6 +128,21 @@ fn parse_i64_lenient(v: &str) -> Result<i64, String> {
     Err(format!("invalid number: {v}"))
 }
 
+/// Parse an unsigned integer, saturating values too large for u64 instead of
+/// erroring.
+fn parse_u64_lenient(v: &str) -> Result<u64, String> {
+    if let Ok(n) = v.parse::<u64>() {
+        return Ok(n);
+    }
+    if v.starts_with('-') {
+        return Err(format!("invalid number: {v}"));
+    }
+    if v.bytes().all(|b| b.is_ascii_digit()) && !v.is_empty() {
+        return Ok(u64::MAX);
+    }
+    Err(format!("invalid number: {v}"))
+}
+
 /// Convert a rate in kB/s to libtorrent's bytes/s limit (-1 means infinite).
 pub fn convert_rate_limit(rate_kbps: f64) -> i64 {
     let rate = (rate_kbps * 1000.0) as i64;
@@ -137,28 +178,50 @@ fn help_text() -> String {
     "\
 Usage: torrent-fish [options]
 
-Options:
-  -h, --help            show this help message and exit
-  -p PORT, --port=PORT  set listening port
-  -i LISTEN_INTERFACE, --listen-interface=LISTEN_INTERFACE
-                        set interface for incoming connections
-  -o OUTGOING_INTERFACE, --outgoing-interface=OUTGOING_INTERFACE
-                        set interface for outgoing connections
-  -d MAX_DOWNLOAD_RATE, --max-download-rate=MAX_DOWNLOAD_RATE
-                        the maximum download rate given in kB/s. 0 means
-                        infinite.
-  -u MAX_UPLOAD_RATE, --max-upload-rate=MAX_UPLOAD_RATE
-                        the maximum upload rate given in kB/s. 0 means
-                        infinite.
-  -c CONNECTIONS_LIMIT, --connections_limit=CONNECTIONS_LIMIT
-                        the global limit on the number of connections opened.
-  -l LOAD_PATH, --load-path=LOAD_PATH
-                        the path to load torrent files from.
-  -s SAVE_PATH, --save-path=SAVE_PATH
-                        must be a valid folder BUT won't be used to download
-                        anything.
-  -r PROXY_HOST, --proxy-host=PROXY_HOST
-                        sets HTTP proxy host and port (separated by ':')
+A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
+
+SOURCES (provide at least one of --load-path / --rss):
+  -l, --load-path=PATH      Directory of local .torrent files to serve.
+                            Default: /opt (the container's mount point).
+  -f, --rss=URL             RSS/Atom feed to read .torrent files from. May be
+                            repeated for multiple feeds. Feed torrents are
+                            downloaded and served, and refreshed periodically.
+  --rss-refresh=SECONDS     How often to re-read feeds. 0 fetches once at
+                            startup. Default: 3600 (1 hour).
+  --rss-timeout=SECONDS     Per-request HTTP timeout for feeds and torrents.
+                            Default: 30.
+
+SERVING (all optional):
+  -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
+                            downloaded into it. Default: /opt.
+  -p, --port=PORT           Listening port. Default: 6881.
+  -i, --listen-interface=IFACE
+                            Interface for incoming connections. Default: 0.0.0.0.
+  -o, --outgoing-interface=IFACE
+                            Interface for outgoing connections.
+  --connections-limit=N     Global limit on open connections. Default: 800.
+
+RATE LIMITS (optional; 0 means unlimited):
+  -d, --max-download-rate=KB/S
+                            Maximum download rate in kB/s (metadata fetch only).
+  -u, --max-upload-rate=KB/S
+                            Maximum upload rate in kB/s (metadata serving).
+
+OTHER (optional):
+  -r, --proxy-host=HOST[:PORT]
+                            Route HTTP through a proxy. Default port: 8080.
+  -h, --help                Show this help and exit.
+
+Examples:
+  # Serve local torrents only
+  torrent-fish --load-path /srv/torrents
+
+  # Serve an RSS feed only, refreshing every 15 minutes
+  torrent-fish --rss https://example.com/mirror.xml --rss-refresh 900
+
+  # Serve local torrents and two feeds together
+  torrent-fish -l /srv/torrents \\
+    --rss https://example.com/a.xml --rss https://example.com/b.xml
 "
     .to_string()
 }
@@ -235,8 +298,20 @@ where
                 let v = take("--connections_limit")?;
                 opts.connections_limit = parse_i64_lenient(&v)?;
             }
-            "-l" | "--load-path" => opts.load_path = take("--load-path")?,
+            "-l" | "--load-path" => {
+                opts.load_path = take("--load-path")?;
+                opts.load_path_explicit = true;
+            }
             "-s" | "--save-path" => opts.save_path = take("--save-path")?,
+            "-f" | "--rss" => opts.rss_urls.push(take("--rss")?),
+            "--rss-refresh" => {
+                let v = take("--rss-refresh")?;
+                opts.refresh_interval = parse_u64_lenient(&v)?;
+            }
+            "--rss-timeout" => {
+                let v = take("--rss-timeout")?;
+                opts.rss_timeout = parse_u64_lenient(&v)?;
+            }
             "-r" | "--proxy-host" => {
                 let v = take("--proxy-host")?;
                 opts.proxy = parse_proxy_host(&v);
@@ -261,7 +336,7 @@ fn is_glued_short(arg: &str) -> bool {
         && bytes[1] != b'-'
         && matches!(
             bytes[1],
-            b'p' | b'i' | b'o' | b'd' | b'u' | b'c' | b'l' | b's' | b'r'
+            b'p' | b'i' | b'o' | b'd' | b'u' | b'c' | b'l' | b's' | b'r' | b'f'
         )
 }
 
@@ -284,8 +359,12 @@ fn apply_short(opts: &mut Options, short: &str, value: String) -> Result<(), Str
             opts.max_upload_rate = convert_rate_limit(n);
         }
         "-c" => opts.connections_limit = parse_i64_lenient(&value)?,
-        "-l" => opts.load_path = value,
+        "-l" => {
+            opts.load_path = value;
+            opts.load_path_explicit = true;
+        }
         "-s" => opts.save_path = value,
+        "-f" => opts.rss_urls.push(value),
         "-r" => opts.proxy = parse_proxy_host(&value),
         _ => return Err(format!("no such option: {short}")),
     }
@@ -317,8 +396,46 @@ mod tests {
         assert_eq!(o.max_upload_rate, -1);
         assert_eq!(o.connections_limit, 800);
         assert_eq!(o.load_path, "/opt");
+        assert!(!o.load_path_explicit);
         assert_eq!(o.save_path, "/opt");
         assert_eq!(o.proxy, None);
+        assert!(o.rss_urls.is_empty());
+        assert_eq!(o.refresh_interval, DEFAULT_REFRESH_INTERVAL);
+        assert_eq!(o.rss_timeout, DEFAULT_RSS_TIMEOUT);
+    }
+
+    #[test]
+    fn rss_flags_repeat_and_parse() {
+        let o = run(&[
+            "-f",
+            "https://a.xml",
+            "--rss",
+            "https://b.xml",
+            "--rss-refresh",
+            "600",
+            "--rss-timeout=15",
+        ]);
+        assert_eq!(o.rss_urls, vec!["https://a.xml", "https://b.xml"]);
+        assert_eq!(o.refresh_interval, 600);
+        assert_eq!(o.rss_timeout, 15);
+        assert!(!o.load_path_explicit);
+    }
+
+    #[test]
+    fn glued_rss_flag() {
+        assert_eq!(run(&["-fhttps://a.xml"]).rss_urls, vec!["https://a.xml"]);
+    }
+
+    #[test]
+    fn refresh_zero_allowed_negative_rejected() {
+        assert_eq!(run(&["--rss-refresh", "0"]).refresh_interval, 0);
+        assert!(parse(args(&["--rss-refresh", "-1"])).is_err());
+    }
+
+    #[test]
+    fn load_path_explicit_tracking() {
+        assert!(run(&["-l", "/x"]).load_path_explicit);
+        assert!(!run(&[]).load_path_explicit);
     }
 
     #[test]
