@@ -62,172 +62,131 @@ But, torrents are not the best option for every situation - magnet links are muc
 
 So, torrent-fish is certainly niche, but not useless.
 
-### Usage
+## Quick start
 
-Generally, to get started with torrent-fish you should make a directory of torrents that need to have their metadata served. Providing torrent-fish with that directory plus the default options should work in the vast majority of cases:
+torrent-fish serves the metadata of torrents you give it, either from a
+**local directory** of `.torrent` files or from one or more **RSS/Atom feeds**.
+Pick whichever is easiest for you.
 
-```
-% cargo run --release -- -l <directory_with_torrents>
-```
+By default it listens on TCP **6881** on **both IPv4 and IPv6** (dual-stack),
+so clients on either family can reach it. Open/forward port 6881 (TCP, and UDP
+if you want DHT) to the host.
 
-or, using the published container:
+### Docker
 
-```
-% docker run --rm -p 6881:6881 -v /path/to/torrents:/opt -it tweedge/torrent-fish:latest
-```
-
-You can serve torrents from either a **local directory** of `.torrent` files, from one or more **RSS/Atom feeds**, or both. Feed torrents are downloaded and served by torrent-fish (they always resolve, since the metadata is held in memory), and re-read periodically so the served set tracks the feed.
-
-```
-# Local torrents only (the default container behavior)
-% torrent-fish --load-path /srv/torrents
-
-# An RSS feed only, refreshed every 15 minutes
-% torrent-fish --rss https://example.com/mirror.xml --rss-refresh 900
-
-# Both: a local directory plus two feeds
-% torrent-fish -l /srv/torrents \
-    --rss https://example.com/a.xml --rss https://example.com/b.xml
+```sh
+docker run --rm \
+  -p 6881:6881 -p 6881:6881/udp \
+  -v /path/to/torrents:/opt \
+  tweedge/torrent-fish:latest
 ```
 
-RSS behavior in detail:
+That serves every `.torrent` in `/path/to/torrents`. To serve RSS feeds
+instead of (or in addition to) a local directory, pass the same flags you'd use
+on the command line:
 
-* Feeds are read once at startup, then every `--rss-refresh` seconds (default 1 hour; `0` fetches once). Each `<item>`/`<entry>` with a `.torrent` enclosure (or `type="application/x-bittorrent"`) is downloaded and served.
-* If a feed refresh **fails** (HTTP error, timeout, invalid XML, etc.), that feed's previously-served torrents are kept as-is - a transient outage never drops torrents you are already serving. Local torrents are always kept regardless of feeds.
-* If a refresh **succeeds**, torrents the feed no longer advertises are removed from the session (local torrents are never removed). Torrents advertised by any other feed are kept.
-* Every change is logged, e.g. `Added "..." (infohash) from <feed>`, `Removed torrent <infohash> (no longer in any feed)`, and per-feed summaries.
-* **Safety:** feed contents are untrusted. Fetches are time- and size-bounded by configurable caps (`--rss-max-feed-bytes`, default 16 MiB per feed; `--rss-max-torrent-bytes`, default 4 MiB per `.torrent`; `--rss-max-items`, default 500 items acted on per feed), a response that does not look like RSS/Atom is rejected rather than treated as an empty feed, and by default connections to loopback/private/link-local/internal addresses are refused so a feed cannot be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors. Note that when `--proxy-host` is set, the resolver checks the **proxy** address, so a loopback/private proxy requires `--rss-allow-private` as well (and, because the proxy performs the outbound request, the SSRF guard cannot inspect the ultimate target it reaches).
-
-### Install (prebuilt release)
-
-No Rust toolchain required. Grab the install script, which fetches the latest
-Linux `amd64`/`arm64` release from GitHub, verifies it against the release's
-`SHA256SUMS` when available, and installs the binary plus the one shared library
-it needs:
-
-```
-% curl -fsSL https://raw.githubusercontent.com/tweedge/torrent-fish/main/scripts/install.sh | sh
+```sh
+docker run --rm -p 6881:6881 \
+  tweedge/torrent-fish:latest \
+  --rss https://example.com/mirror.xml --rss-refresh 900
 ```
 
-It installs under `/usr/local` when run as root, otherwise under `~/.local`.
-Override with environment variables:
+### Prebuilt binary
 
-```
-% VERSION=v1.0.0 PREFIX=~/bin sh install.sh      # pin a version and prefix
-% INSTALL_SERVICE=1 TORRENTS_DIR=~/torrents sh install.sh   # also set up systemd
-```
+No Rust toolchain needed. One line installs the latest Linux `amd64`/`arm64`
+release (binary plus the one shared library it needs) under `/usr/local` when
+run as root, or `~/.local` otherwise:
 
-The release tarball is self-contained apart from the host's baseline C/C++ and
-OpenSSL runtime: it bundles `libtorrent-rasterbar` (the one library a stock
-distro lacks) and points the binary at it with an `$ORIGIN` RUNPATH, so there is
-no `libtorrent` package to install. Artifacts require **Ubuntu 22.04+ / Debian
-12+** (glibc 2.35+, OpenSSL 3) and run on any such `amd64` or `arm64` host. To
-build one yourself, see `scripts/release.Dockerfile` and
-`scripts/build-release.sh`, which is the same path CI uses.
-
-You can also download `torrent-fish-<version>-linux-<arch>.tar.gz` and its
-`SHA256SUMS` directly from the [releases page](https://github.com/tweedge/torrent-fish/releases).
-
-### Run without Docker (systemd)
-
-The binary runs fine in the foreground — `torrent-fish -l /srv/torrents -p 6881`
-— which works under any supervisor. For systemd, a hardened unit is provided in
-[`deploy/torrent-fish.service`](deploy/torrent-fish.service):
-
-```
-% sudo install -m 0644 deploy/torrent-fish.service /etc/systemd/system/
-% sudo systemctl daemon-reload
-% sudo systemctl enable --now torrent-fish.service
-% journalctl -u torrent-fish -f
+```sh
+curl -fsSL https://raw.githubusercontent.com/tweedge/torrent-fish/main/scripts/install.sh | sh
 ```
 
-The install script can also lay this out as a **user** service (`INSTALL_SERVICE=1`),
-including overriding the torrents directory, port, and optional `RSS=` feeds.
+Then just run it:
 
-The full option list is available with `--help`, grouped into sources, serving options, rate limits, and advanced settings:
-
-```
-% torrent-fish --help
-Usage: torrent-fish [options]
-
-A metadata-only BitTorrent peer that keeps HTTP-seeded magnets healthy.
-
-  -h, --help                Show this help and exit.
-
-SOURCES (provide at least one of --load-path / --rss):
-  -l, --load-path=PATH      Directory of local .torrent files to serve.
-                            Default: /opt (the container's mount point).
-  -f, --rss=URL             RSS/Atom feed to read .torrent files from. May be
-                            repeated for multiple feeds. Feed torrents are
-                            downloaded and served, and refreshed periodically.
-  --rss-refresh=SECONDS     How often to re-read feeds. 0 fetches once at
-                            startup. Default: 3600 (1 hour).
-  --rss-timeout=SECONDS     Per-request HTTP timeout for feeds and torrents.
-                            Default: 30.
-
-SERVING (all optional):
-  -s, --save-path=PATH      Existing folder handed to libtorrent. Nothing is
-                            downloaded into it. Default: /opt.
-  -p, --port=PORT           Listening port. Default: 6881.
-  -i, --listen-interface=IFACE
-                            Interface for incoming connections. Default: 0.0.0.0.
-  -o, --outgoing-interface=IFACE
-                            Interface for outgoing connections.
-  --connections-limit=N     Global limit on open connections. Default: 800.
-
-RATE LIMITS (optional; 0 means unlimited):
-  -d, --max-download-rate=KB/S
-                            Maximum download rate in kB/s (metadata fetch only).
-  -u, --max-upload-rate=KB/S
-                            Maximum upload rate in kB/s (metadata serving).
-
-ADVANCED (optional; change with care):
-  -r, --proxy-host=HOST[:PORT]
-                            Route HTTP through a proxy. Default port: 8080.
-                            Note: with a proxy set, the proxy address itself is
-                            checked by the SSRF guard.
-
-  RSS safety (defaults are safe; feed contents are untrusted):
-  --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
-                            or internal addresses. Off by default: internal
-                            targets are refused (SSRF protection). Enable only for
-                            trusted local mirrors, or when the proxy is loopback
-                            or on a private network.
-  --rss-max-feed-bytes=N    Max bytes read from a feed document.
-                            Default: 16777216 (16 MiB).
-  --rss-max-torrent-bytes=N Max bytes read from a single .torrent.
-                            Default: 4194304 (4 MiB).
-  --rss-max-items=N         Max torrent items acted on from one feed.
-                            Default: 500.
-
-Examples:
-  # Serve local torrents only
-  torrent-fish --load-path /srv/torrents
-
-  # Serve an RSS feed only, refreshing every 15 minutes
-  torrent-fish --rss https://example.com/mirror.xml --rss-refresh 900
-
-  # Serve local torrents and two feeds together
-  torrent-fish -l /srv/torrents \
-    --rss https://example.com/a.xml --rss https://example.com/b.xml
+```sh
+torrent-fish -l /srv/torrents                      # a directory of .torrent files
+torrent-fish --rss https://example.com/mirror.xml  # an RSS/Atom feed
 ```
 
-#### Efficiency
+The install script accepts a few environment variables:
 
-torrent-fish is written in Rust. The release binary is roughly a megabyte and, because the Rust standard library is statically linked, it has almost no runtime dependencies of its own (libtorrent and the C++ runtime are the only shared libraries; RSS support reuses the OpenSSL that libtorrent already links rather than bundling its own TLS stack). The `Dockerfile` produces a [distroless](https://github.com/GoogleContainerTools/distroless) image as a non-root user, so the runtime image contains only the binary and the libtorrent/C++ runtime it needs - no shell, package manager, or build toolchain. Distroless images keep the image small, give attackers far fewer tools to work with if they get in, and cut the noise from dependency scanners down to just what your application actually uses - see [this write-up on converting Python apps to distroless](https://chris.partridge.tech/2024/distroless-python-in-minutes/) for the details and tradeoffs. The distroless image is roughly 16 MB with 11 packages when built, and idles at a few MB of RAM.
+```sh
+VERSION=v1.0.0 sh install.sh                 # pin a version
+PREFIX=~/bin sh install.sh                   # choose the install prefix
+INSTALL_SERVICE=1 sh install.sh              # also set up a systemd user service
+```
 
-`ci.yml` builds and tests the binary and proves the core invariant end-to-end (a magnet-only peer receives metadata while the peer downloads **zero payload bytes**). The test uses a real, vendored Big Buck Bunny torrent and the binary's own `--probe-metadata` mode as the peer, so it needs no Python or external torrent client. `docker.yml` builds the container image, verifies the same serve/no-payload behavior inside the container, and emits a security **SBOM** for the shipped image. `release.yml` builds self-contained Linux `amd64`/`arm64` tarballs on each native runner when a version tag is pushed. When run in a [Firecracker microVM](https://firecracker-microvm.github.io/) on [Fly](https://fly.io/), the entire torrent-fish instance consumes only a few MB of RAM and several KB/s of bandwidth, which fits comfortably inside a 256 MB machine.
+Prebuilt releases run on **Ubuntu 22.04+ / Debian 12+** (glibc 2.35+, OpenSSL 3)
+on `amd64` or `arm64`; the tarball bundles `libtorrent-rasterbar`, so there is
+nothing else to install. You can also grab
+`torrent-fish-<version>-linux-<arch>.tar.gz` and its `SHA256SUMS` from the
+[releases page](https://github.com/tweedge/torrent-fish/releases).
 
-#### Under the Hood
+### Running as a service
 
-[libtorrent](https://www.libtorrent.org/) is a popular library that implements BitTorrent - you might use a BitTorrent client that also uses libtorrent, such as [Deluge](https://deluge-torrent.org/) or [qBittorrent](https://www.qbittorrent.org/). torrent-fish is a small Rust program that talks to libtorrent through a thin [CXX](https://cxx.rs/) bridge (`shim/`), applying a few simple settings to every torrent:
+The binary runs fine in the foreground under any supervisor. A hardened systemd
+unit is provided in [`deploy/torrent-fish.service`](deploy/torrent-fish.service):
 
-* Each piece's priority is set to 0 (do not download)
-* `upload_mode` flag is enabled, so torrents are active but not downloading data
-* `auto_managed` flag is disabled, so torrents should not enter a downloading state automatically
+```sh
+sudo install -m 0644 deploy/torrent-fish.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now torrent-fish.service
+journalctl -u torrent-fish -f
+```
 
-It should be possible to accomplish the desired results by using *either* setting the piece priorities *or* mucking about with the flags for each torrent, but I occasionally ran into issues where libtorrent would begin to request pieces (BitTorrent is supposed to download missing/corrupt pieces, after all!) and doing both doesn't seem to cause any problems.
+## Configuration
 
-This project started life as a Python script (a fork of François M.'s [retrieve.py](https://gist.github.com/francoism90/4db9efa5af546d831ca47208e58f3364), due to his clean usage of libtorrent's bindings) and was later ported to Rust for a smaller runtime footprint and memory use while keeping the same behavior. Rust was chosen over a pure-Rust BitTorrent implementation (e.g. rqbit) specifically to keep libtorrent's maturity and stability. The existing Rust libtorrent binding crates were either abandoned or missing the APIs torrent-fish needs (loading a `.torrent` file, per-piece priorities, and the upload/auto-manage flags), so the CXX bridge here exposes exactly that small surface.
+### Sources
 
-For RSS feeds, torrents are downloaded as raw `.torrent` bytes, parsed and de-duplicated by info-hash inside the shim (`add_torrent` reports `added` vs `present`), and a small scheduler re-reads each feed on its interval. The feed parser (`src/rss.rs`) understands both RSS 2.0 and Atom, resolves relative enclosure URLs against the feed URL, and treats a failed refresh as "keep what we have" so transient errors never drop torrents that are already being served. Fetching is defensive by default: per-response size caps, a per-feed item cap, scheme and internal-address checks on every hop (including redirects), and a lenient entity decoder so a single malformed item (e.g. a stray `&nbsp;`) can never fail an entire feed.
+Serve a **local directory** of `.torrent` files, one or more **RSS/Atom
+feeds**, or both:
+
+```sh
+torrent-fish -l /srv/torrents                                  # local torrents
+torrent-fish --rss https://example.com/mirror.xml              # a feed
+torrent-fish -l /srv/torrents \
+  --rss https://example.com/a.xml --rss https://example.com/b.xml
+```
+
+Feeds are read once at startup, then every `--rss-refresh` seconds (default
+3600; `0` fetches once). Each item with a `.torrent` enclosure (or
+`type="application/x-bittorrent"`) is downloaded and served. A **failed**
+refresh keeps that feed's already-served torrents (a transient outage never
+drops what you serve); a **successful** refresh removes torrents the feed no
+longer lists. Local torrents are never removed.
+
+Feeds are treated as untrusted: fetches are size- and time-bounded
+(`--rss-max-feed-bytes`, `--rss-max-torrent-bytes`, `--rss-max-items`), and by
+default loopback/private/internal addresses are refused so a feed can't be used
+to reach internal services (SSRF). Use `--rss-allow-private` only for trusted
+local mirrors.
+
+### Networking
+
+`-p`/`--port` sets the port (default `6881`). `-i`/`--listen-interface` takes a
+comma-separated list of interfaces/addresses and listens on all of them; the
+default `0.0.0.0,[::]` is dual-stack. Common choices:
+
+```sh
+torrent-fish -i 0.0.0.0      # IPv4 only
+torrent-fish -i ::           # IPv6 only
+torrent-fish -i 0.0.0.0,[::] # both (the default)
+```
+
+Everything else (rate limits, connection limits, proxies, save path) is in the
+full option list: run `torrent-fish --help`.
+
+## Building from source, internals, and releasing
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the architecture (the CXX
+libtorrent bridge, the metadata-only settings), the release/build pipeline and
+the bundled-library design, runtime footprint, and CI. To build and run from a
+checkout:
+
+```sh
+cargo run --release -- -l /path/to/torrents
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -47,13 +47,37 @@ fn walk(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// Build libtorrent's `listen_interfaces` setting from a comma-separated list of
+/// interfaces/addresses and the port.
+///
+/// Each element gets `:PORT` appended unless it already ends with `:PORT`, so a
+/// natural list like `"0.0.0.0,[::]"` becomes `"0.0.0.0:6881,[::]:6881"` (the
+/// form libtorrent wants for listening on several sockets at once). A single
+/// `"0.0.0.0"` becomes `"0.0.0.0:6881"`. An empty list yields empty output.
+fn build_listen_interfaces(interface: &str, port: u16) -> String {
+    let suffix = format!(":{port}");
+    interface
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.ends_with(&suffix) {
+                s.to_string()
+            } else {
+                format!("{s}{suffix}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Build the libtorrent session from normalized CLI options.
 fn new_session(opts: &Options) -> cxx::UniquePtr<ffi::Session> {
     let user_agent = format!(
         "libtorrent/{} (https://torrent.fish/)",
         ffi::libtorrent_version()
     );
-    let listen_interfaces = format!("{}:{}", opts.listen_interface, opts.port);
+    let listen_interfaces = build_listen_interfaces(&opts.listen_interface, opts.port);
     let (has_proxy, proxy_hostname, proxy_port) = match &opts.proxy {
         Some(p) => (true, p.host.as_str(), p.port),
         None => (false, "", 0),
@@ -372,6 +396,26 @@ fn metrics_and_exit(session: &mut cxx::UniquePtr<ffi::Session>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_interfaces_single_and_dual() {
+        assert_eq!(build_listen_interfaces("0.0.0.0", 6881), "0.0.0.0:6881");
+        assert_eq!(build_listen_interfaces("[::]", 6881), "[::]:6881");
+        assert_eq!(
+            build_listen_interfaces("0.0.0.0,[::]", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+        // Whitespace tolerated; empty elements dropped.
+        assert_eq!(
+            build_listen_interfaces(" 0.0.0.0 , [::] ", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+        // An element that already carries the port is not doubled.
+        assert_eq!(
+            build_listen_interfaces("0.0.0.0:6881,[::]", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+    }
 
     #[test]
     fn finds_files_recursively_and_absolutely() {
