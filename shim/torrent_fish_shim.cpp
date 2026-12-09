@@ -57,10 +57,11 @@ struct Session::Impl {
   Impl(const lt::settings_pack& sp, int level) : session(sp), log_level(level) {}
 };
 
-// Build a stable key for "this peer pulled metadata for this torrent".
-static std::string served_key(std::string const& name, lt::tcp::endpoint const& ep) {
+// Build a stable key for "this peer pulled metadata for this torrent". Keyed on
+// the info hash (not the name) so identically-named torrents never collide.
+static std::string served_key(std::string const& infohash, lt::tcp::endpoint const& ep) {
   std::ostringstream os;
-  os << name << '@' << ep;
+  os << infohash << '@' << ep;
   return os.str();
 }
 
@@ -240,13 +241,16 @@ rust::Vec<rust::String> Session::pop_alerts() const {
         if (p->event_type && std::string(p->event_type) == "UT_METADATA" &&
             p->direction == lt::peer_log_alert::outgoing_message) {
           std::string const name = torrent_name(p->handle);
+          std::string const ih = p->handle.is_valid()
+                                     ? info_hash_hex(p->handle.info_hashes())
+                                     : std::string("?");
           // Bound memory: this set only exists to collapse a metadata burst to
           // one line. If it gets large (very many distinct clients), clear it;
           // the only cost is a possible duplicate line for a very old peer.
           if (impl_->served_peers.size() > 100000) {
             impl_->served_peers.clear();
           }
-          if (impl_->served_peers.insert(served_key(name, p->endpoint)).second) {
+          if (impl_->served_peers.insert(served_key(ih, p->endpoint)).second) {
             std::ostringstream os;
             os << "[torrent-fish] A client downloaded metadata for \"" << name
                << "\" (" << p->endpoint << ")";
@@ -265,17 +269,15 @@ rust::Vec<rust::String> Session::pop_alerts() const {
         out.push_back(rust::String(os.str()));
         break;
       }
-      // Trackers: useful for debugging announce/DHT/reachability (debug).
-      case lt::tracker_error_alert::alert_type:
-        if (level < 2) break;
-        out.push_back(rust::String(a->message()));
-        break;
-      // Everything else: only in debug, for libtorrent-level debugging.
-      default:
-        if (level >= 2) {
+      // Everything else: libtorrent errors are always surfaced (they are rare
+      // and important — listen/file/metadata failures); other alerts are debug.
+      default: {
+        bool const is_error = (a->category() & lt::alert_category::error) != 0;
+        if (is_error || level >= 2) {
           out.push_back(rust::String(a->message()));
         }
         break;
+      }
     }
   }
   return out;
