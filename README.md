@@ -1,10 +1,6 @@
 # torrent-fish
 
-[![License](https://img.shields.io/github/license/tweedge/torrent-fish)](https://github.com/tweedge/torrent-fish)
-[![Pulls](https://img.shields.io/docker/pulls/tweedge/torrent-fish)](https://hub.docker.com/repository/docker/tweedge/torrent-fish)
-[![Written By](https://img.shields.io/badge/written%20by-some%20nerd-red.svg)](https://chris.partridge.tech)
-[![Follow author on Bluesky](https://img.shields.io/bluesky/followers/tweedge.net)](https://bsky.app/profile/tweedge.net)
-[![Follow author on Mastodon](https://img.shields.io/mastodon/follow/108210086817505115?domain=https%3A%2F%2Fcybersecurity.theater)](https://cybersecurity.theater/@tweedge)
+[![License](https://img.shields.io/github/license/tweedge/torrent-fish)](https://github.com/tweedge/torrent-fish) [![Pulls](https://img.shields.io/docker/pulls/tweedge/torrent-fish)](https://hub.docker.com/repository/docker/tweedge/torrent-fish) [![Written By](https://img.shields.io/badge/written%20by-some%20nerd-red.svg)](https://chris.partridge.tech) [![Follow author on Bluesky](https://img.shields.io/bluesky/followers/tweedge.net)](https://bsky.app/profile/tweedge.net) [![Follow author on Mastodon](https://img.shields.io/mastodon/follow/108210086817505115?domain=https%3A%2F%2Fcybersecurity.theater)](https://cybersecurity.theater/@tweedge)
 
 torrent-fish is a *metadata-only* BitTorrent peer built with libtorrent. It's designed to help keep magnet links which rely on [HTTP Seeding](https://wiki.vuze.com/w/HTTP_Seeding) healthy, without the overhead of running other peers or seeds.
 
@@ -64,13 +60,9 @@ So, torrent-fish is certainly niche, but not useless.
 
 ## Quick start
 
-torrent-fish serves the metadata of torrents you give it, either from a
-**local directory** of `.torrent` files or from one or more **RSS/Atom feeds**.
-Pick whichever is easiest for you.
+torrent-fish serves the metadata of torrents you give it, either from a **local directory** of `.torrent` files or from one or more **RSS/Atom feeds**. Pick whichever is easiest for you.
 
-By default it listens on TCP **6881** on **both IPv4 and IPv6** (dual-stack),
-so clients on either family can reach it. Open/forward port 6881 (TCP, and UDP
-if you want DHT) to the host.
+By default it listens on TCP **6881** on **both IPv4 and IPv6** (dual-stack), so clients on either family can reach it. Open/forward port 6881 (TCP, and UDP if you want DHT) to the host.
 
 ### Docker
 
@@ -81,9 +73,7 @@ docker run --rm \
   tweedge/torrent-fish:latest
 ```
 
-That serves every `.torrent` in `/path/to/torrents`. To serve RSS feeds
-instead of (or in addition to) a local directory, pass the same flags you'd use
-on the command line:
+That serves every `.torrent` in `/path/to/torrents`. To serve RSS feeds instead of (or in addition to) a local directory, pass the same flags you'd use on the command line:
 
 ```sh
 docker run --rm -p 6881:6881 \
@@ -93,9 +83,7 @@ docker run --rm -p 6881:6881 \
 
 ### Prebuilt binary
 
-No Rust toolchain needed. One line installs the latest Linux `amd64`/`arm64`
-release (binary plus the one shared library it needs) under `/usr/local` when
-run as root, or `~/.local` otherwise:
+No Rust toolchain needed. One line installs the latest Linux `amd64`/`arm64` release (binary plus the one shared library it needs) under `/usr/local` when run as root, or `~/.local` otherwise:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tweedge/torrent-fish/main/scripts/install.sh | sh
@@ -116,16 +104,11 @@ PREFIX=~/bin sh install.sh                   # choose the install prefix
 INSTALL_SERVICE=1 sh install.sh              # also set up a systemd user service
 ```
 
-Prebuilt releases run on **Ubuntu 22.04+ / Debian 12+** (glibc 2.35+, OpenSSL 3)
-on `amd64` or `arm64`; the tarball bundles `libtorrent-rasterbar`, so there is
-nothing else to install. You can also grab
-`torrent-fish-<version>-linux-<arch>.tar.gz` and its `SHA256SUMS` from the
-[releases page](https://github.com/tweedge/torrent-fish/releases).
+Prebuilt releases run on **Ubuntu 22.04+ / Debian 12+** (glibc 2.35+, OpenSSL 3) on `amd64` or `arm64`; the tarball bundles `libtorrent-rasterbar`, so there is nothing else to install. You can also grab `torrent-fish-<version>-linux-<arch>.tar.gz` and its `SHA256SUMS` from the [releases page](https://github.com/tweedge/torrent-fish/releases).
 
 ### Running as a service
 
-The binary runs fine in the foreground under any supervisor. A hardened systemd
-unit is provided in [`deploy/torrent-fish.service`](deploy/torrent-fish.service):
+The binary runs fine in the foreground under any supervisor. A hardened systemd unit is provided in [`deploy/torrent-fish.service`](deploy/torrent-fish.service):
 
 ```sh
 sudo install -m 0644 deploy/torrent-fish.service /etc/systemd/system/
@@ -138,8 +121,7 @@ journalctl -u torrent-fish -f
 
 ### Sources
 
-Serve a **local directory** of `.torrent` files, one or more **RSS/Atom
-feeds**, or both:
+Serve a **local directory** of `.torrent` files, one or more **RSS/Atom feeds**, or both:
 
 ```sh
 torrent-fish -l /srv/torrents                                  # local torrents
@@ -148,24 +130,13 @@ torrent-fish -l /srv/torrents \
   --rss https://example.com/a.xml --rss https://example.com/b.xml
 ```
 
-Feeds are read once at startup, then every `--rss-refresh` seconds (default
-3600; `0` fetches once). Each item with a `.torrent` enclosure (or
-`type="application/x-bittorrent"`) is downloaded and served. A **failed**
-refresh keeps that feed's already-served torrents (a transient outage never
-drops what you serve); a **successful** refresh removes torrents the feed no
-longer lists. Local torrents are never removed.
+Feeds are read once at startup, then every `--rss-refresh` seconds (default 3600; `0` fetches once). Each item with a `.torrent` enclosure (or `type="application/x-bittorrent"`) is downloaded and served. A **failed** refresh keeps that feed's already-served torrents (a transient outage never drops what you serve); a **successful** refresh removes torrents the feed no longer lists. Local torrents are never removed.
 
-Feeds are treated as untrusted: fetches are size- and time-bounded
-(`--rss-max-feed-bytes`, `--rss-max-torrent-bytes`, `--rss-max-items`), and by
-default loopback/private/internal addresses are refused so a feed can't be used
-to reach internal services (SSRF). Use `--rss-allow-private` only for trusted
-local mirrors.
+Feeds are treated as untrusted: fetches are size- and time-bounded (`--rss-max-feed-bytes`, `--rss-max-torrent-bytes`, `--rss-max-items`), and by default loopback/private/internal addresses are refused so a feed can't be used to reach internal services (SSRF). Use `--rss-allow-private` only for trusted local mirrors.
 
 ### Networking
 
-`-p`/`--port` sets the port (default `6881`). `-i`/`--listen-interface` takes a
-comma-separated list of interfaces/addresses and listens on all of them; the
-default `0.0.0.0,[::]` is dual-stack. Common choices:
+`-p`/`--port` sets the port (default `6881`). `-i`/`--listen-interface` takes a comma-separated list of interfaces/addresses and listens on all of them; the default `0.0.0.0,[::]` is dual-stack. Common choices:
 
 ```sh
 torrent-fish -i 0.0.0.0      # IPv4 only
@@ -173,15 +144,11 @@ torrent-fish -i ::           # IPv6 only
 torrent-fish -i 0.0.0.0,[::] # both (the default)
 ```
 
-Everything else (rate limits, connection limits, proxies, save path) is in the
-full option list: run `torrent-fish --help`.
+Everything else (rate limits, connection limits, proxies, save path) is in the full option list: run `torrent-fish --help`.
 
 ## Building from source, internals, and releasing
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the architecture (the CXX
-libtorrent bridge, the metadata-only settings), the release/build pipeline and
-the bundled-library design, runtime footprint, and CI. To build and run from a
-checkout:
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the architecture (the CXX libtorrent bridge, the metadata-only settings), the release/build pipeline and the bundled-library design, runtime footprint, and CI. To build and run from a checkout:
 
 ```sh
 cargo run --release -- -l /path/to/torrents
