@@ -4,6 +4,9 @@
 use std::ffi::OsString;
 
 pub const DEFAULT_PORT: u16 = 6881;
+/// Default listen interfaces: both IPv4 and IPv6 (dual-stack) for broad peer
+/// compatibility. An explicit "0.0.0.0" or "::" selects a single family.
+pub const DEFAULT_LISTEN_INTERFACE: &str = "0.0.0.0,[::]";
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
 /// Default RSS refresh interval in seconds (1 hour). 0 disables periodic refresh
 /// (the feed is fetched once at startup).
@@ -52,7 +55,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             port: DEFAULT_PORT,
-            listen_interface: "0.0.0.0,[::]".to_string(),
+            listen_interface: DEFAULT_LISTEN_INTERFACE.to_string(),
             outgoing_interface: String::new(),
             max_download_rate: -1,
             max_upload_rate: -1,
