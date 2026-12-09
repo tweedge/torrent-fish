@@ -148,7 +148,7 @@ Everything else (rate limits, connection limits, proxies, save path) is in the f
 
 ## Building from source, internals, and releasing
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the architecture (the CXX libtorrent bridge, the metadata-only settings), the release/build pipeline and the bundled-library design, runtime footprint, and CI. To build and run from a checkout:
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the architecture (the CXX libtorrent bridge, the metadata-only settings), the release/build pipeline and the bundled-library design, runtime footprint, and CI. To build and run from a checkout:
 
 ```sh
 cargo run --release -- -l /path/to/torrents

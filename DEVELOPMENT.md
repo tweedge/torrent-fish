@@ -1,6 +1,6 @@
 # Development
 
-Internal design, build/release pipeline, and measurement notes for torrent-fish. User-facing setup lives in the main [README](../README.md).
+Internal design, build/release pipeline, and measurement notes for torrent-fish. User-facing setup lives in the main [README](README.md).
 
 ## Under the Hood
 
