@@ -47,13 +47,66 @@ fn walk(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// Wrap a bare IPv6 literal in brackets so `host:port` parsing works. A value
+/// with two or more `:` that isn't already bracketed is a bare IPv6 address
+/// (IPv4, hostnames, and `host:port` have at most one colon). Already-bracketed
+/// values are returned as-is.
+fn bracket_ipv6(s: &str) -> String {
+    if s.starts_with('[') {
+        s.to_string()
+    } else if s.matches(':').count() >= 2 {
+        format!("[{s}]")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Build libtorrent's `listen_interfaces` setting from a comma-separated list of
+/// interfaces/addresses and the port.
+///
+/// Each element gets `:PORT` appended (bare IPv6 literals are bracketed first,
+/// so `::` becomes `[::]:PORT`) unless it already ends with `:PORT`. A natural
+/// list like `"0.0.0.0,[::]"` becomes `"0.0.0.0:6881,[::]:6881"`, the form
+/// libtorrent wants for listening on several sockets at once.
+///
+/// An empty or all-blank input falls back to the dual-stack default rather than
+/// producing an empty setting (which would leave no listening sockets).
+fn build_listen_interfaces(interface: &str, port: u16) -> String {
+    let built = build_listen_interfaces_raw(interface, port);
+    if built.is_empty() {
+        build_listen_interfaces_raw(crate::cli::DEFAULT_LISTEN_INTERFACE, port)
+    } else {
+        built
+    }
+}
+
+fn build_listen_interfaces_raw(interface: &str, port: u16) -> String {
+    let suffix = format!(":{port}");
+    interface
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            // Bracket a bare IPv6 literal first, then append the port unless the
+            // (now bracketed) form already carries it (e.g. `[::]:6881`).
+            let host = bracket_ipv6(s);
+            if host.ends_with(&suffix) {
+                host
+            } else {
+                format!("{host}{suffix}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Build the libtorrent session from normalized CLI options.
 fn new_session(opts: &Options) -> cxx::UniquePtr<ffi::Session> {
     let user_agent = format!(
         "libtorrent/{} (https://torrent.fish/)",
         ffi::libtorrent_version()
     );
-    let listen_interfaces = format!("{}:{}", opts.listen_interface, opts.port);
+    let listen_interfaces = build_listen_interfaces(&opts.listen_interface, opts.port);
     let (has_proxy, proxy_hostname, proxy_port) = match &opts.proxy {
         Some(p) => (true, p.host.as_str(), p.port),
         None => (false, "", 0),
@@ -372,6 +425,45 @@ fn metrics_and_exit(session: &mut cxx::UniquePtr<ffi::Session>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_interfaces_single_and_dual() {
+        assert_eq!(build_listen_interfaces("0.0.0.0", 6881), "0.0.0.0:6881");
+        assert_eq!(build_listen_interfaces("[::]", 6881), "[::]:6881");
+        assert_eq!(
+            build_listen_interfaces("0.0.0.0,[::]", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+        // Whitespace tolerated; empty elements dropped.
+        assert_eq!(
+            build_listen_interfaces(" 0.0.0.0 , [::] ", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+        // An element that already carries the port is not doubled.
+        assert_eq!(
+            build_listen_interfaces("0.0.0.0:6881,[::]", 6881),
+            "0.0.0.0:6881,[::]:6881"
+        );
+    }
+
+    #[test]
+    fn listen_interfaces_bracket_bare_ipv6_and_fallback() {
+        // Bare IPv6 literals are bracketed so host:port parsing works.
+        assert_eq!(build_listen_interfaces("::", 6881), "[::]:6881");
+        assert_eq!(
+            build_listen_interfaces("2001:db8::1", 6881),
+            "[2001:db8::1]:6881"
+        );
+        assert_eq!(
+            build_listen_interfaces("0.0.0.0,2001:db8::1", 6881),
+            "0.0.0.0:6881,[2001:db8::1]:6881"
+        );
+        // Empty/all-blank falls back to the dual-stack default (never empty).
+        let default = build_listen_interfaces(crate::cli::DEFAULT_LISTEN_INTERFACE, 6881);
+        assert_eq!(build_listen_interfaces("", 6881), default);
+        assert_eq!(build_listen_interfaces(" ,  ", 6881), default);
+        assert!(!build_listen_interfaces("", 6881).is_empty());
+    }
 
     #[test]
     fn finds_files_recursively_and_absolutely() {

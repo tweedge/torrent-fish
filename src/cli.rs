@@ -4,6 +4,9 @@
 use std::ffi::OsString;
 
 pub const DEFAULT_PORT: u16 = 6881;
+/// Default listen interfaces: both IPv4 and IPv6 (dual-stack) for broad peer
+/// compatibility. An explicit "0.0.0.0" or "::" selects a single family.
+pub const DEFAULT_LISTEN_INTERFACE: &str = "0.0.0.0,[::]";
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
 /// Default RSS refresh interval in seconds (1 hour). 0 disables periodic refresh
 /// (the feed is fetched once at startup).
@@ -52,7 +55,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             port: DEFAULT_PORT,
-            listen_interface: "0.0.0.0".to_string(),
+            listen_interface: DEFAULT_LISTEN_INTERFACE.to_string(),
             outgoing_interface: String::new(),
             max_download_rate: -1,
             max_upload_rate: -1,
@@ -221,7 +224,10 @@ SERVING (all optional):
                             downloaded into it. Default: /opt.
   -p, --port=PORT           Listening port. Default: 6881.
   -i, --listen-interface=IFACE
-                            Interface for incoming connections. Default: 0.0.0.0.
+                            Interface(s) for incoming connections, comma
+                            separated. Default: 0.0.0.0,[::] (all IPv4 + IPv6,
+                            for broad compatibility). Use 0.0.0.0 for IPv4 only
+                            or :: for IPv6 only.
   -o, --outgoing-interface=IFACE
                             Interface for outgoing connections.
   --connections-limit=N     Global limit on open connections. Default: 800.
@@ -442,7 +448,7 @@ mod tests {
     fn defaults_match_python() {
         let o = run(&[]);
         assert_eq!(o.port, 6881);
-        assert_eq!(o.listen_interface, "0.0.0.0");
+        assert_eq!(o.listen_interface, "0.0.0.0,[::]");
         assert_eq!(o.outgoing_interface, "");
         assert_eq!(o.max_download_rate, -1);
         assert_eq!(o.max_upload_rate, -1);
