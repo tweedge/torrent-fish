@@ -19,6 +19,7 @@ pub mod ffi {
             has_proxy: bool,
             proxy_hostname: &str,
             proxy_port: u16,
+            log_level: i32,
         ) -> UniquePtr<Session>;
 
         fn add_torrent(self: Pin<&mut Session>, data: &[u8], save_path: &str) -> Result<String>;
