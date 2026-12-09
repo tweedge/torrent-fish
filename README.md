@@ -146,6 +146,17 @@ torrent-fish -i 0.0.0.0,[::] # both (the default)
 
 Everything else (rate limits, connection limits, proxies, save path) is in the full option list: run `torrent-fish --help`.
 
+### Logging
+
+By default torrent-fish is quiet: it logs which torrents it serves at startup and otherwise stays silent, so logs don't grow per client. Two opt-in levels help with observability and debugging:
+
+```sh
+torrent-fish -l /srv/torrents --verbose   # log each client that downloads metadata
+torrent-fish -l /srv/torrents --debug     # + client connections and other libtorrent events
+```
+
+`--verbose` (`-v`) adds one line each time a client pulls a torrent's metadata (`A client downloaded metadata for "..."`). `--debug` additionally logs incoming/outgoing client connections and other libtorrent events useful for diagnosing networking/reachability. Debug is very noisy — leave it off in normal use.
+
 ## Building from source, internals, and releasing
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for the architecture (the CXX libtorrent bridge, the metadata-only settings), the release/build pipeline and the bundled-library design, runtime footprint, and CI. To build and run from a checkout:

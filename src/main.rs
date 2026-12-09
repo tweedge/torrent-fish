@@ -121,6 +121,7 @@ fn new_session(opts: &Options) -> cxx::UniquePtr<ffi::Session> {
         has_proxy,
         proxy_hostname,
         proxy_port,
+        opts.log_level,
     )
 }
 
@@ -239,9 +240,7 @@ fn run(opts: Options) -> ExitCode {
     let mut since_refresh = Duration::ZERO;
     let tick = Duration::from_millis(100);
     loop {
-        for message in session.pop_alerts() {
-            println!("[libtorrent] {message}");
-        }
+        print_alerts(&session);
         if interval > 0 && !opts.rss_urls.is_empty() {
             since_refresh += tick;
             if since_refresh >= Duration::from_secs(interval) {
@@ -250,6 +249,19 @@ fn run(opts: Options) -> ExitCode {
             }
         }
         std::thread::sleep(tick);
+    }
+}
+
+/// Print pending libtorrent/peer events. The shim returns user-facing events
+/// already tagged with "[torrent-fish]"; raw libtorrent messages (only emitted
+/// at debug level) are prefixed with "[libtorrent]".
+fn print_alerts(session: &cxx::UniquePtr<ffi::Session>) {
+    for message in session.pop_alerts() {
+        if message.starts_with("[torrent-fish]") {
+            println!("{message}");
+        } else {
+            println!("[libtorrent] {message}");
+        }
     }
 }
 
@@ -403,9 +415,7 @@ fn metrics_and_exit(session: &mut cxx::UniquePtr<ffi::Session>) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(3);
     std::thread::sleep(Duration::from_secs(secs));
-    for message in session.pop_alerts() {
-        println!("[libtorrent] {message}");
-    }
+    print_alerts(session);
     println!("METRIC serve={}", session.listen_port());
     println!("METRIC has_metadata={}", u8::from(session.has_metadata()));
     println!("METRIC upload_mode={}", u8::from(session.upload_mode()));

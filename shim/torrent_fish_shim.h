@@ -16,7 +16,8 @@ class Session {
   Session(::rust::Str user_agent, ::rust::Str listen_interfaces,
           ::std::int64_t download_rate_limit, ::std::int64_t upload_rate_limit,
           ::std::int64_t connections_limit, ::rust::Str outgoing_interfaces,
-          bool has_proxy, ::rust::Str proxy_hostname, ::std::uint16_t proxy_port);
+          bool has_proxy, ::rust::Str proxy_hostname, ::std::uint16_t proxy_port,
+          int log_level);
   ~Session();
 
   // Adds a .torrent (raw bencoded bytes) and configures it as metadata-only
@@ -62,7 +63,8 @@ class Session {
     ::rust::Str user_agent, ::rust::Str listen_interfaces,
     ::std::int64_t download_rate_limit, ::std::int64_t upload_rate_limit,
     ::std::int64_t connections_limit, ::rust::Str outgoing_interfaces,
-    bool has_proxy, ::rust::Str proxy_hostname, ::std::uint16_t proxy_port);
+    bool has_proxy, ::rust::Str proxy_hostname, ::std::uint16_t proxy_port,
+    int log_level);
 
 // libtorrent version string, for logging parity with the Python user agent.
 ::rust::String libtorrent_version();

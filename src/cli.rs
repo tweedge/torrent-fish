@@ -49,6 +49,10 @@ pub struct Options {
     pub rss_max_torrent_bytes: u64,
     /// Max torrent items acted on from a single feed.
     pub rss_max_items: usize,
+    /// Log verbosity handed to libtorrent: 0 = quiet (default), 1 = verbose
+    /// (log each client that downloads metadata), 2 = debug (also log client
+    /// connections and other libtorrent events useful for network triage).
+    pub log_level: i32,
 }
 
 impl Default for Options {
@@ -71,6 +75,7 @@ impl Default for Options {
             rss_max_feed_bytes: crate::rss::DEFAULT_MAX_FEED_BODY,
             rss_max_torrent_bytes: crate::rss::DEFAULT_MAX_TORRENT_BODY,
             rss_max_items: crate::rss::DEFAULT_MAX_ITEMS_PER_FEED,
+            log_level: 0,
         }
     }
 }
@@ -244,6 +249,12 @@ ADVANCED (optional; change with care):
                             Note: with a proxy set, the proxy address itself is
                             checked by the SSRF guard.
 
+LOGGING (default: quiet — no per-client logs):
+  -v, --verbose             Log each client that downloads torrent metadata.
+  --debug                   Also log client connections and other libtorrent
+                            events useful for debugging networking. Very noisy;
+                            do not leave on.
+
   RSS safety (defaults are safe; feed contents are untrusted):
   --rss-allow-private       Allow feed/torrent URLs to reach loopback, private,
                             or internal addresses. Off by default: internal
@@ -374,6 +385,8 @@ where
                 let v = take("--proxy-host")?;
                 opts.proxy = parse_proxy_host(&v);
             }
+            "-v" | "--verbose" => opts.log_level = opts.log_level.max(1),
+            "--debug" => opts.log_level = 2,
             other if is_glued_short(other) => {
                 // A short option with an attached value, e.g. `-p6881`.
                 let (short, value) = other.split_at(2);
@@ -467,6 +480,17 @@ mod tests {
     fn rss_allow_private_flag() {
         assert!(run(&["--rss-allow-private"]).rss_allow_private);
         assert!(!run(&[]).rss_allow_private);
+    }
+
+    #[test]
+    fn log_level_default_and_flags() {
+        assert_eq!(run(&[]).log_level, 0);
+        assert_eq!(run(&["--verbose"]).log_level, 1);
+        assert_eq!(run(&["-v"]).log_level, 1);
+        assert_eq!(run(&["--debug"]).log_level, 2);
+        // debug implies verbose-level output; verbose before debug stays debug.
+        assert_eq!(run(&["--verbose", "--debug"]).log_level, 2);
+        assert_eq!(run(&["--debug", "--verbose"]).log_level, 2);
     }
 
     #[test]
