@@ -124,14 +124,29 @@ fn handle_announce(stream: &mut TcpStream) -> Option<String> {
     event
 }
 
-/// Drain the tracker's event channel until `predicate` matches or the timeout
-/// elapses, returning every event seen (for a useful failure message).
+/// Collect announce events until a `started` event arrives (then linger briefly
+/// to catch any later `paused`/`stopped`) or the timeout elapses. Returns every
+/// event seen, for a useful failure message.
 fn collect_events(rx: &mpsc::Receiver<String>, timeout: Duration) -> Vec<String> {
     let deadline = Instant::now() + timeout;
     let mut seen = Vec::new();
+    let mut grace: Option<Instant> = None;
     while Instant::now() < deadline {
+        if let Some(until) = grace {
+            if Instant::now() >= until {
+                break;
+            }
+        }
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(e) => seen.push(e),
+            Ok(e) => {
+                let started = e == "started";
+                seen.push(e);
+                // Once we have `started`, wait a short grace period for any
+                // contradicting (paused/stopped) announce, then stop.
+                if started && grace.is_none() {
+                    grace = Some(Instant::now() + Duration::from_secs(1));
+                }
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
