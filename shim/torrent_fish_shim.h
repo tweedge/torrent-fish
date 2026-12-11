@@ -21,7 +21,10 @@ class Session {
   ~Session();
 
   // Adds a .torrent (raw bencoded bytes) and configures it as metadata-only
-  // (upload_mode on, auto_managed off, every piece priority 0, then resumed).
+  // (upload_mode on, auto_managed off, then resumed). upload_mode alone prevents
+  // payload download; piece priorities are deliberately left untouched so the
+  // torrent announces to trackers as a normal peer (event=started) rather than
+  // event=paused, which trackers drop.
   // Returns a tab-separated status string:
   //   "added\t<infohash-hex>\t<name>"     torrent newly added
   //   "present\t<infohash-hex>\t<name>"   identical torrent already in session

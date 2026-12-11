@@ -36,7 +36,6 @@ fn tempdir(tag: &str) -> PathBuf {
 #[derive(Default, Debug)]
 struct Metrics {
     total_payload_download: i64,
-    total_wanted: i64,
     has_metadata: bool,
     upload_mode: bool,
     auto_managed: bool,
@@ -52,7 +51,6 @@ fn read_metrics(child: &mut Child) -> Option<Metrics> {
             let (k, v) = rest.split_once('=')?;
             match k {
                 "total_payload_download" => m.total_payload_download = v.parse().ok()?,
-                "total_wanted" => m.total_wanted = v.parse().ok()?,
                 "has_metadata" => m.has_metadata = v == "1",
                 "upload_mode" => m.upload_mode = v == "1",
                 "auto_managed" => m.auto_managed = v == "1",
@@ -130,7 +128,11 @@ fn serves_metadata_and_downloads_no_data() {
     assert!(metrics.upload_mode, "upload_mode must be set");
     assert!(!metrics.auto_managed, "auto_managed must be disabled");
     assert!(!metrics.paused, "torrent must be resumed (not paused)");
-    assert_eq!(metrics.total_wanted, 0, "fish must want no pieces");
+
+    // Note: we deliberately do NOT set piece priorities to 0 (doing so makes
+    // libtorrent announce event=paused, which trackers drop). upload_mode alone
+    // prevents downloading, so the torrent "wants" its full size but still
+    // downloads zero payload. The decisive check is payload bytes, below.
 
     // Decisive proof: zero payload bytes. `total_download` includes protocol
     // overhead (metadata exchange), but payload is actual torrent data.
