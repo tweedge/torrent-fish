@@ -36,7 +36,6 @@ wait "$FISH_PID" || true
 cat "$METRICS"
 
 grep -q "METRIC total_payload_download=0" "$METRICS"
-grep -q "METRIC total_wanted=0" "$METRICS"
 grep -q "METRIC upload_mode=1" "$METRICS"
 grep -q "METRIC auto_managed=0" "$METRICS"
 grep -q "METRIC has_metadata=1" "$METRICS"

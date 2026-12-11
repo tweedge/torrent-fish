@@ -171,10 +171,12 @@ rust::String Session::add_torrent(rust::Slice<const std::uint8_t> data,
 
   lt::torrent_handle handle = impl_->session.add_torrent(atp);
 
-  const int num_pieces = ti->num_pieces();
-  for (int i = 0; i < num_pieces; ++i) {
-    handle.piece_priority(lt::piece_index_t(i), lt::download_priority_t(0));
-  }
+  // upload_mode is what keeps this torrent from downloading any payload; it is
+  // sufficient on its own. Do NOT also zero every piece priority: doing so
+  // makes libtorrent consider the torrent to have nothing left to want, and it
+  // then announces to trackers with `event=paused`. Real trackers drop paused
+  // peers, so downloaders would never discover us and metadata would never be
+  // served. (Announcing as a live peer is the whole point of this tool.)
 
   // Clearing auto_managed leaves the torrent paused; resume it explicitly.
   handle.resume();
